@@ -7,6 +7,8 @@ using System.Web.Script.Serialization;
 
 namespace ShinxWidget
 {
+    internal enum PetMode { Automatic, Rest, Sleep }
+
     internal sealed class FocusSettings
     {
         internal static readonly string Folder = Path.Combine(
@@ -27,6 +29,28 @@ namespace ShinxWidget
         public string[] Sites { get; set; }
         public int DelaySeconds { get; set; }
         public bool Sound { get; set; }
+        public string Behavior { get; set; }
+        public bool ShowCodex { get; set; }
+        public bool Celebrate { get; set; }
+        public bool ClassicArt { get; set; }
+        public bool WeeklyUsage { get; set; }
+        public bool TabChase { get; set; }
+        public int RoamWidth { get; set; }
+        public int RoamHeight { get; set; }
+        public bool RoamDiagonally { get; set; }
+        public int? RoamCenterX { get; set; }
+        public int? RoamCenterY { get; set; }
+        public bool CodexProgress { get; set; }
+
+        internal PetMode Mode
+        {
+            get
+            {
+                PetMode mode;
+                return Enum.TryParse(Behavior, out mode) && Enum.IsDefined(typeof(PetMode), mode)
+                    ? mode : PetMode.Automatic;
+            }
+        }
 
         public FocusSettings()
         {
@@ -34,14 +58,21 @@ namespace ShinxWidget
             Sites = new string[0];
             DelaySeconds = 5;
             Sound = true;
+            Behavior = PetMode.Automatic.ToString();
+            ShowCodex = true;
+            Celebrate = true;
+            ClassicArt = true;
+            WeeklyUsage = true;
+            RoamWidth = 150;
+            RoamHeight = 90;
+            CodexProgress = true;
         }
 
-        internal static FocusSettings Load(out bool firstRun)
+        internal static FocusSettings Load()
         {
-            firstRun = !File.Exists(SettingsFile);
             try
             {
-                if (!firstRun)
+                if (File.Exists(SettingsFile))
                 {
                     var saved = new JavaScriptSerializer().Deserialize<FocusSettings>(File.ReadAllText(SettingsFile));
                     if (saved != null)
@@ -49,6 +80,8 @@ namespace ShinxWidget
                         saved.Apps = (saved.Apps ?? new string[0]).Where(IsEligibleApp).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                         saved.Sites = (saved.Sites ?? new string[0]).Select(NormalizeHost).Where(site => site != null).Distinct().ToArray();
                         saved.DelaySeconds = Math.Max(2, Math.Min(60, saved.DelaySeconds));
+                        saved.RoamWidth = Math.Max(24, Math.Min(4000, saved.RoamWidth));
+                        saved.RoamHeight = Math.Max(24, Math.Min(2400, saved.RoamHeight));
                         return saved;
                     }
                 }
@@ -69,6 +102,11 @@ namespace ShinxWidget
                 File.Replace(temporary, SettingsFile, null);
             else
                 File.Move(temporary, SettingsFile);
+        }
+
+        internal FocusSettings Copy()
+        {
+            return (FocusSettings)MemberwiseClone();
         }
 
         internal static bool IsEligibleApp(string name)

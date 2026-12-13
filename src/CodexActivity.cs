@@ -1,0 +1,359 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+
+namespace ShinxWidget
+{
+    internal sealed class CodexActivity
+    {
+        private sealed class Turn
+        {
+            internal double Started, Seen;
+            internal int PlanDone, PlanTotal;
+            internal string Session, Transcript;
+            internal readonly Dictionary<string, string> Tools = new Dictionary<string, string>();
+            internal string RecentTool;
+            internal bool Waiting;
+        }
+
+        private readonly Dictionary<string, Turn> turns = new Dictionary<string, Turn>();
+        private readonly HashSet<string> finished = new HashSet<string>();
+        private readonly Queue<string> finishOrder = new Queue<string>();
+        private double noticeUntil;
+        private string notice;
+        internal bool Connected { get; private set; }
+        internal bool Working { get { return turns.Count > 0; } }
+        private Turn Current { get { return turns.Values.OrderByDescending(entry => entry.Seen).FirstOrDefault(); } }
+        internal string Session { get { var current = Current; return current == null ? null : current.Session; } }
+        internal string Transcript { get { var current = Current; return current == null ? null : current.Transcript; } }
+
+        internal void Reset()
+        {
+            turns.Clear();
+            finished.Clear();
+            finishOrder.Clear();
+            noticeUntil = 0;
+            Connected = false;
+        }
+
+        internal string Status(double now)
+        {
+            foreach (string key in turns.Where(entry => now - entry.Value.Seen > 1800).Select(entry => entry.Key).ToArray())
+                turns.Remove(key);
+            if (Working)
+            {
+                var turn = Current;
+                if (turn.Waiting) return "Waiting for approval…";
+                string status;
+                if (turn.RecentTool != null && turn.Tools.TryGetValue(turn.RecentTool, out status)) return status;
+                return turn.Tools.Values.FirstOrDefault() ?? "Thinking…";
+            }
+            return now < noticeUntil ? notice : null;
+        }
+
+        internal bool Receive(CodexUpdate update, double now)
+        {
+            Connected = true;
+            string key = update.Session + "/" + update.Turn;
+            if (update.Phase == "session-ended")
+            {
+                foreach (string active in turns.Keys.Where(value => value.StartsWith(update.Session + "/", StringComparison.Ordinal)).ToArray())
+                    turns.Remove(active);
+                return false;
+            }
+            if (finished.Contains(key)) return false;
+            if (update.Phase == "ready" || update.Phase == "ended" || update.Phase == "interrupted")
+            {
+                turns.Remove(key);
+                finished.Add(key);
+                finishOrder.Enqueue(key);
+                if (finishOrder.Count > 64) finished.Remove(finishOrder.Dequeue());
+                notice = update.Phase == "ready" ? "Reply ready!" :
+                    (update.Phase == "ended" ? "Turn ended" : "Interrupted");
+                noticeUntil = now + 6;
+                return update.Phase == "ready" && !Working;
+            }
+
+            Turn turn;
+            if (!turns.TryGetValue(key, out turn)) turns.Add(key, turn = new Turn { Started = now });
+            turn.Seen = now;
+            if (update.PlanTotal.HasValue)
+            {
+                turn.PlanTotal = update.PlanTotal.Value;
+                turn.PlanDone = update.PlanDone;
+            }
+            turn.Session = update.Session;
+            if (update.Transcript != null) turn.Transcript = update.Transcript;
+            turn.Waiting = update.Phase == "permission";
+            switch (update.Phase)
+            {
+                case "started":
+                case "permission":
+                    break;
+                case "tool-ended":
+                    turn.Tools.Remove(update.Tool);
+                    break;
+                default:
+                    turn.Tools[update.Tool] = Label(update.Phase);
+                    turn.RecentTool = update.Tool;
+                    break;
+            }
+            return false;
+        }
+
+        internal string Progress(double now)
+        {
+            var turn = Current;
+            if (turn == null) return null;
+            var age = TimeSpan.FromSeconds(Math.Max(0, now - turn.Started));
+            string elapsed = age.TotalHours >= 1 ? age.ToString(@"h\:mm\:ss") : age.ToString(@"m\:ss");
+            return turn.PlanTotal > 0 ? turn.PlanDone + "/" + turn.PlanTotal + " steps · " + elapsed : elapsed + " elapsed";
+        }
+
+        private static string Label(string phase)
+        {
+            switch (phase)
+            {
+                case "editing": return "Editing files…";
+                case "testing": return "Running tests…";
+                case "command": return "Running a command…";
+                default: return "Using a tool…";
+            }
+        }
+    }
+
+    internal sealed class CodexUpdate
+    {
+        private static readonly Regex Identifier = new Regex(@"^[a-zA-Z0-9_-]{1,128}$", RegexOptions.CultureInvariant);
+        private static readonly Regex TestCommand = new Regex(
+            @"\b(?:pytest|vitest|jest|unittest)\b|\b(?:dotnet|cargo|go|bun|pnpm|yarn|npm)\s+(?:run\s+)?test\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly string[] Phases = {
+            "started", "editing", "testing", "command", "tool", "permission", "tool-ended",
+            "ready", "ended", "interrupted", "session-ended"
+        };
+
+        public string Type { get; set; }
+        public string Session { get; set; }
+        public string Turn { get; set; }
+        public string Tool { get; set; }
+        public string Phase { get; set; }
+        public string Transcript { get; set; }
+        public int PlanDone { get; set; }
+        public int? PlanTotal { get; set; }
+
+        private static string Read(Dictionary<string, object> data, string key)
+        {
+            object value;
+            return data != null && data.TryGetValue(key, out value) ? value as string : null;
+        }
+
+        internal static CodexUpdate FromPipe(Dictionary<string, object> data)
+        {
+            if (Read(data, "Type") != "codex") return null;
+            var update = new CodexUpdate
+            {
+                Type = "codex", Session = Read(data, "Session") ?? "", Turn = Read(data, "Turn") ?? "",
+                Tool = Read(data, "Tool") ?? "", Phase = Read(data, "Phase")
+            };
+            update.Transcript = TranscriptPath(Read(data, "Transcript"));
+            object total, done;
+            if (data.TryGetValue("PlanTotal", out total) && total is int && (int)total >= 0 && (int)total <= 500 &&
+                data.TryGetValue("PlanDone", out done) && done is int && (int)done >= 0 && (int)done <= (int)total &&
+                update.Phase == "tool-ended")
+            {
+                update.PlanTotal = (int)total;
+                update.PlanDone = (int)done;
+            }
+            return Identifier.IsMatch(update.Session) && Identifier.IsMatch(update.Turn) &&
+                Identifier.IsMatch(update.Tool) && Phases.Contains(update.Phase) ? update : null;
+        }
+
+        internal static CodexUpdate FromHook(Dictionary<string, object> hook)
+        {
+            string toolName = Read(hook, "tool_name") ?? "";
+            string phase;
+            switch (Read(hook, "hook_event_name"))
+            {
+                case "UserPromptSubmit": phase = "started"; break;
+                case "PermissionRequest": phase = "permission"; break;
+                case "PostToolUse": phase = "tool-ended"; break;
+                case "Stop": phase = String.IsNullOrWhiteSpace(Read(hook, "last_assistant_message")) ? "ended" : "ready"; break;
+                case "Interrupt": phase = "interrupted"; break;
+                case "SessionEnd": phase = "session-ended"; break;
+                case "PreToolUse":
+                    if (toolName == "apply_patch" || toolName == "Edit" || toolName == "Write")
+                        phase = "editing";
+                    else if (toolName == "Bash" || toolName == "exec_command" || toolName == "shell_command")
+                    {
+                        object input;
+                        string command = hook.TryGetValue("tool_input", out input) ?
+                            Read(input as Dictionary<string, object>, "command") ?? "" : "";
+                        phase = TestCommand.IsMatch(command) ? "testing" : "command";
+                    }
+                    else
+                        phase = "tool";
+                    break;
+                default: return null;
+            }
+
+            string session = Read(hook, "session_id") ?? "";
+            string turn = Read(hook, "turn_id") ?? "session";
+            string tool = Read(hook, "tool_use_id") ?? "current";
+            if (!Identifier.IsMatch(session) || !Identifier.IsMatch(turn)) return null;
+            if (!Identifier.IsMatch(tool)) tool = "current";
+            var update = new CodexUpdate { Type = "codex", Session = session, Turn = turn, Tool = tool, Phase = phase,
+                Transcript = TranscriptPath(Read(hook, "transcript_path")) };
+            object planInput;
+            if (phase == "tool-ended" && toolName == "update_plan" && hook.TryGetValue("tool_input", out planInput))
+                ReadPlan(update, planInput as Dictionary<string, object>);
+            return update;
+        }
+
+        private static void ReadPlan(CodexUpdate update, Dictionary<string, object> input)
+        {
+            object rows;
+            if (input == null || !input.TryGetValue("plan", out rows) || !(rows is IList)) return;
+            var plan = (IList)rows;
+            if (plan.Count > 500) return;
+            int done = 0;
+            foreach (var step in plan)
+            {
+                string status = Read(step as Dictionary<string, object>, "status");
+                if (status == "completed") done++;
+                else if (status != "pending" && status != "in_progress" && status != "inProgress") return;
+            }
+            update.PlanDone = done;
+            update.PlanTotal = plan.Count;
+        }
+
+        private static string TranscriptPath(string path)
+        {
+            return !String.IsNullOrWhiteSpace(path) && path.Length <= 4096 &&
+                path.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase) ? path : null;
+        }
+    }
+
+    internal static class CodexHooks
+    {
+        private const string StatusMessage = "Updating Shinx Widget";
+        private static readonly string[] Events = {
+            "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Stop", "Interrupt", "SessionEnd"
+        };
+
+        internal static string ConfigPath
+        {
+            get
+            {
+                string customHome = Environment.GetEnvironmentVariable("CODEX_HOME");
+                string folder = !String.IsNullOrWhiteSpace(customHome) ? customHome :
+                    Path.Combine(CodexUsage.LocalProfiles().FirstOrDefault() ?? "", ".codex");
+                return Path.Combine(folder, "hooks.json");
+            }
+        }
+
+        internal static void Configure(string path, bool install)
+        {
+            Configure(path, install, Assembly.GetEntryAssembly().Location);
+        }
+
+        internal static void Configure(string path, bool install, string executable)
+        {
+            var json = new JavaScriptSerializer();
+            var original = File.Exists(path) ? File.ReadAllText(path) : null;
+            if (original == null && !install) return;
+            var root = original == null ? new Dictionary<string, object>() :
+                json.DeserializeObject(original) as Dictionary<string, object>;
+            if (root == null) throw new InvalidDataException("Codex hooks.json must contain a JSON object.");
+            object existing;
+            if (!root.TryGetValue("hooks", out existing)) root["hooks"] = existing = new Dictionary<string, object>();
+            var hooks = existing as Dictionary<string, object>;
+            if (hooks == null) throw new InvalidDataException("The hooks entry in Codex hooks.json must be an object.");
+
+            string script = "$OutputEncoding = [Console]::InputEncoding = [Text.UTF8Encoding]::new($false); " +
+                "[Console]::In.ReadToEnd() | & '" + executable.Replace("'", "''") + "' --codex-hook";
+            string command = "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand " +
+                Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+            foreach (string name in Events)
+            {
+                object groups;
+                var updated = hooks.TryGetValue(name, out groups) ? List(groups, name) : new List<object>();
+                for (int i = updated.Count - 1; i >= 0; i--)
+                {
+                    var group = updated[i] as Dictionary<string, object>;
+                    object handlers;
+                    if (group == null || !group.TryGetValue("hooks", out handlers)) continue;
+                    var entries = List(handlers, name);
+                    if (entries.RemoveAll(OwnsHandler) == 0) continue;
+                    if (entries.Count > 0) group["hooks"] = entries;
+                    else updated.RemoveAt(i);
+                }
+                if (install)
+                {
+                    updated.Add(new
+                    {
+                        hooks = new[] { new { type = "command", command = command, timeout = 3, statusMessage = StatusMessage } }
+                    });
+                }
+                if (updated.Count > 0) hooks[name] = updated;
+                else hooks.Remove(name);
+            }
+
+            string result = json.Serialize(root);
+            if (result == original) return;
+            string folder = Path.GetDirectoryName(path);
+            Directory.CreateDirectory(folder);
+            string temporary = Path.Combine(folder, "shinx-hooks-" + Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                File.WriteAllText(temporary, result, new UTF8Encoding(false));
+                if (original == null) File.Move(temporary, path);
+                else
+                {
+                    if (File.ReadAllText(path) != original)
+                        throw new IOException("Codex hooks.json changed. Try again.");
+                    File.Replace(temporary, path, null);
+                }
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        }
+
+        private static List<object> List(object value, string name)
+        {
+            var entries = value as IList;
+            if (entries == null) throw new InvalidDataException("The " + name + " hook must contain a JSON array.");
+            return entries.Cast<object>().ToList();
+        }
+
+        private static bool OwnsHandler(object candidate)
+        {
+            var handler = candidate as Dictionary<string, object>;
+            object status, command;
+            return handler != null && handler.TryGetValue("statusMessage", out status) && Equals(status, StatusMessage) &&
+                handler.TryGetValue("command", out command) && command is string &&
+                ((string)command).StartsWith("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ", StringComparison.Ordinal);
+        }
+
+        internal static void Relay()
+        {
+            try
+            {
+                var json = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024, RecursionLimit = 100 };
+                var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8).ReadToEnd();
+                var update = CodexUpdate.FromHook(json.DeserializeObject(input) as Dictionary<string, object>);
+                if (update != null) BrowserBridge.SendLocal(json.Serialize(update));
+            }
+            catch (IOException) { }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            catch (TimeoutException) { }
+            Console.WriteLine("{}");
+        }
+    }
+}

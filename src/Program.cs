@@ -7,7 +7,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Markup;
-using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 using Drawing = System.Drawing;
 using Forms = System.Windows.Forms;
@@ -24,16 +23,32 @@ namespace ShinxWidget
                 if (arguments[0] == BrowserBridge.Origin) BrowserBridge.RunNativeHost();
                 return;
             }
+            if (arguments.Length == 1 && arguments[0] == "--codex-hook")
+            {
+                CodexHooks.Relay();
+                return;
+            }
 
             bool firstInstance;
+            using (var settingsSignal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\" + BrowserBridge.PipeName + ".Settings"))
             using (var instance = new Mutex(true, @"Local\" + BrowserBridge.PipeName, out firstInstance))
             {
-                if (!firstInstance) return;
+                if (!firstInstance)
+                {
+                    settingsSignal.Set();
+                    return;
+                }
                 try
                 {
                     var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                     using (var widget = new Widget())
-                        app.Run();
+                    {
+                        var registration = ThreadPool.RegisterWaitForSingleObject(settingsSignal,
+                            delegate { app.Dispatcher.BeginInvoke((Action)widget.ShowSettings); },
+                            null, Timeout.Infinite, false);
+                        try { app.Run(); }
+                        finally { registration.Unregister(null); }
+                    }
                 }
                 catch (Exception error)
                 {
@@ -49,29 +64,36 @@ namespace ShinxWidget
         private readonly PetWindow pet;
         private readonly BrowserBridge bridge;
         private readonly FocusController focus;
+        private readonly WorldState world;
         private readonly Forms.NotifyIcon tray;
         private readonly Forms.ToolStripMenuItem trayFocus;
         private readonly MenuItem petFocus;
         private readonly Drawing.Icon icon;
         private Window settingsWindow, demo;
+        private WorldWindow meadow;
         private Button settingsFocus;
         private TextBlock settingsState;
 
         internal Widget()
         {
-            bool firstRun;
-            var settings = FocusSettings.Load(out firstRun);
+            var settings = FocusSettings.Load();
             pet = new PetWindow();
             bridge = new BrowserBridge();
-            focus = new FocusController(pet, bridge, settings);
+            world = new WorldState();
+            focus = new FocusController(pet, bridge, settings, world);
+            pet.SettingsRequested += ShowSettings;
+            pet.WorldRequested += ShowWorld;
+            focus.StatusChanged += UpdateStatusLabels;
 
             icon = CreateIcon();
             tray = new Forms.NotifyIcon { Icon = icon, Visible = true, Text = "Shinx Widget" };
             tray.DoubleClick += delegate { ShowSettings(); };
             var menu = new Forms.ContextMenuStrip();
             menu.Items.Add("Settings", null, delegate { ShowSettings(); });
+            menu.Items.Add("World", null, delegate { ShowWorld(); });
             trayFocus = (Forms.ToolStripMenuItem)menu.Items.Add("Start focus", null, delegate { ToggleFocus(); });
             menu.Items.Add("Try a test window", null, delegate { OpenDemo(); });
+            menu.Items.Add("Practice chase", null, delegate { OpenDemo(true); });
             menu.Items.Add("Bring Shinx back", null, delegate { BringBack(); });
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("Exit Shinx Widget", null, delegate { Application.Current.Shutdown(); });
@@ -79,9 +101,11 @@ namespace ShinxWidget
 
             var petMenu = new ContextMenu();
             petMenu.Items.Add(MenuAction("Settings", ShowSettings));
+            petMenu.Items.Add(MenuAction("World", ShowWorld));
             petFocus = MenuAction("Start focus", ToggleFocus);
             petMenu.Items.Add(petFocus);
             petMenu.Items.Add(MenuAction("Try a test window", OpenDemo));
+            petMenu.Items.Add(MenuAction("Practice chase", () => OpenDemo(true)));
             petMenu.Items.Add(new Separator());
             petMenu.Items.Add(MenuAction("Exit Shinx Widget", () => Application.Current.Shutdown()));
             petMenu.Opened += delegate { focus.Interrupt(); };
@@ -89,7 +113,8 @@ namespace ShinxWidget
 
             pet.Show();
             pet.Settle();
-            if (firstRun) ShowSettings();
+            focus.KeepInSelectedArea();
+            ShowSettings();
         }
 
         private static MenuItem MenuAction(string title, Action action)
@@ -101,7 +126,8 @@ namespace ShinxWidget
 
         private static Drawing.Icon CreateIcon()
         {
-            using (var sheet = new Drawing.Bitmap(Path.Combine(PetWindow.AssetFolder, "Idle-Anim.png")))
+            using (var asset = SpriteClip.OpenAsset("Idle-Anim.png"))
+            using (var sheet = new Drawing.Bitmap(asset))
             using (var tile = sheet.Clone(new Drawing.Rectangle(5, 5, 30, 37), Drawing.Imaging.PixelFormat.Format32bppArgb))
             using (var bitmap = new Drawing.Bitmap(tile, new Drawing.Size(24, 29)))
             {
@@ -131,9 +157,31 @@ namespace ShinxWidget
         {
             focus.Interrupt();
             pet.Settle();
+            focus.ResetRoamingAnchor();
         }
 
-        private void ShowSettings()
+        private T Setting<T>(string name) where T : FrameworkElement
+        {
+            return (T)settingsWindow.FindName(name);
+        }
+
+        private void UpdateStatusLabels()
+        {
+            if (settingsWindow == null) return;
+            Setting<TextBlock>("PetState").Text = "Shinx is " + focus.PetState.ToLowerInvariant();
+            Setting<TextBlock>("CodexState").Text = focus.CodexStatus ??
+                (focus.CodexConnected ? "Connected · Idle" : "Waiting for a local Codex event");
+            var weekly = Setting<TextBlock>("WeeklyState");
+            weekly.Text = focus.WeeklyStatus;
+            weekly.Visibility = focus.WeeklyStatus == null ? Visibility.Collapsed : Visibility.Visible;
+            var progress = Setting<TextBlock>("ProgressState");
+            progress.Text = focus.ProgressStatus;
+            progress.Visibility = focus.ProgressStatus == null ? Visibility.Collapsed : Visibility.Visible;
+            Setting<TextBlock>("CareStats").Text = focus.CareSummary;
+            Setting<TextBlock>("CareNotice").Text = focus.CareFeedback ?? "Hover over Shinx to feed, play, or nap.";
+        }
+
+        internal void ShowSettings()
         {
             if (settingsWindow != null)
             {
@@ -144,23 +192,45 @@ namespace ShinxWidget
 
             using (var source = Assembly.GetExecutingAssembly().GetManifestResourceStream("ShinxWidget.Settings.xaml"))
                 settingsWindow = (Window)XamlReader.Load(source);
-            var apps = (TextBox)settingsWindow.FindName("Apps");
-            var sites = (TextBox)settingsWindow.FindName("Sites");
-            var delay = (TextBox)settingsWindow.FindName("Delay");
-            var sound = (CheckBox)settingsWindow.FindName("Sound");
-            var feedback = (TextBlock)settingsWindow.FindName("Feedback");
-            var portrait = (Image)settingsWindow.FindName("Portrait");
-            var idle = SpriteClip.LoadImage(Path.Combine(PetWindow.AssetFolder, "Idle-Anim.png"));
-            portrait.Source = new CroppedBitmap(idle, new Int32Rect(1, 6, 38, 36));
-            settingsFocus = (Button)settingsWindow.FindName("FocusToggle");
-            settingsState = (TextBlock)settingsWindow.FindName("FocusState");
+            Setting<Image>("Portrait").Source = pet.Portrait;
+            settingsFocus = Setting<Button>("FocusToggle");
+            settingsState = Setting<TextBlock>("FocusState");
+            SetUpFocusPage();
+            SetUpPetPage();
+            SetUpCodexPage();
+            Setting<Button>("ExitWidget").Click += delegate { Application.Current.Shutdown(); };
+            foreach (string page in new[] { "Focus", "Pet", "Codex" })
+            {
+                string selected = page;
+                Setting<RadioButton>(page + "Tab").Checked += delegate
+                {
+                    foreach (string name in new[] { "Focus", "Pet", "Codex" })
+                        Setting<Panel>(name + "Page").Visibility = name == selected ? Visibility.Visible : Visibility.Collapsed;
+                };
+            }
+            settingsWindow.Closed += delegate { settingsWindow = null; settingsFocus = null; settingsState = null; };
+            UpdateFocusLabels();
+            UpdateStatusLabels();
+            settingsWindow.Show();
+        }
+
+        private void SetUpFocusPage()
+        {
+            var apps = Setting<TextBox>("Apps");
+            var sites = Setting<TextBox>("Sites");
+            var delay = Setting<TextBox>("Delay");
+            var sound = Setting<CheckBox>("Sound");
+            var chase = Setting<CheckBox>("TabChase");
+            var feedback = Setting<TextBlock>("FocusFeedback");
 
             apps.Text = String.Join(Environment.NewLine, focus.Settings.Apps.Select(name => name + ".exe"));
             sites.Text = String.Join(Environment.NewLine, focus.Settings.Sites);
             delay.Text = focus.Settings.DelaySeconds.ToString();
             sound.IsChecked = focus.Settings.Sound;
-            ((Button)settingsWindow.FindName("DemoButton")).Click += delegate { OpenDemo(); };
-            ((Button)settingsWindow.FindName("ChooseApp")).Click += delegate
+            chase.IsChecked = focus.Settings.TabChase;
+            Setting<Button>("DemoButton").Click += delegate { OpenDemo(); };
+            Setting<Button>("ChaseDemo").Click += delegate { OpenDemo(true); };
+            Setting<Button>("ChooseApp").Click += delegate
             {
                 var picker = new OpenFileDialog { Filter = "Windows apps (*.exe)|*.exe", Title = "Choose an app" };
                 if (picker.ShowDialog(settingsWindow) == true)
@@ -170,18 +240,142 @@ namespace ShinxWidget
                         apps.Text = (apps.Text.TrimEnd() + Environment.NewLine + selected).TrimStart();
                 }
             };
-            Func<bool> save = () => TrySave(apps.Text, sites.Text, delay.Text, sound.IsChecked == true, feedback);
-            ((Button)settingsWindow.FindName("Save")).Click += delegate { save(); };
+            Func<bool> save = () => TrySave(apps.Text, sites.Text, delay.Text, sound.IsChecked == true,
+                chase.IsChecked == true, feedback);
+            Setting<Button>("SaveFocus").Click += delegate { save(); };
             settingsFocus.Click += delegate
             {
                 if (focus.Active || save()) ToggleFocus();
             };
-            settingsWindow.Closed += delegate { settingsWindow = null; settingsFocus = null; settingsState = null; };
-            UpdateFocusLabels();
-            settingsWindow.Show();
         }
 
-        private bool TrySave(string apps, string sites, string delay, bool sound, TextBlock feedback)
+        private void SetUpPetPage()
+        {
+            Setting<RadioButton>(focus.Settings.Mode.ToString()).IsChecked = true;
+            var pixel = Setting<CheckBox>("PixelArt");
+            var feedback = Setting<TextBlock>("PetFeedback");
+            pixel.IsChecked = focus.Settings.ClassicArt;
+            foreach (PetMode mode in Enum.GetValues(typeof(PetMode)))
+            {
+                var selected = mode;
+                Setting<RadioButton>(mode.ToString()).Checked += delegate
+                {
+                    var preferences = focus.Settings.Copy();
+                    preferences.Behavior = selected.ToString();
+                    SaveSettings(preferences, feedback, focus.UpdatePetSettings);
+                };
+            }
+            pixel.Click += delegate
+            {
+                var preferences = focus.Settings.Copy();
+                preferences.ClassicArt = pixel.IsChecked == true;
+                SaveSettings(preferences, feedback, focus.UpdatePetSettings);
+            };
+            Setting<Button>("WalkNow").Click += delegate { focus.WalkNow(); };
+            Setting<Button>("BringBack").Click += delegate { BringBack(); };
+            Setting<Button>("OpenWorld").Click += delegate { ShowWorld(); };
+            SetUpRoaming(feedback);
+        }
+
+        private void SetUpRoaming(TextBlock feedback)
+        {
+            var width = Setting<TextBox>("RoamWidth");
+            var height = Setting<TextBox>("RoamHeight");
+            var diagonal = Setting<CheckBox>("RoamDiagonally");
+            var label = Setting<TextBlock>("RoamStatus");
+            Action refresh = delegate
+            {
+                width.Text = focus.Settings.RoamWidth.ToString();
+                height.Text = focus.Settings.RoamHeight.ToString();
+                diagonal.IsChecked = focus.Settings.RoamDiagonally;
+                label.Text = RoamArea.Center(focus.Settings).HasValue ? "Fixed area on screen" : "Area follows where you place Shinx";
+            };
+            refresh();
+            Setting<Button>("SaveRoam").Click += delegate
+            {
+                int pixelsWide, pixelsHigh;
+                if (!Int32.TryParse(width.Text, out pixelsWide) || pixelsWide < 24 || pixelsWide > 4000 ||
+                    !Int32.TryParse(height.Text, out pixelsHigh) || pixelsHigh < 24 || pixelsHigh > 2400)
+                {
+                    feedback.Text = "Use 24–4000 for width and 24–2400 for height.";
+                    return;
+                }
+                var preferences = focus.Settings.Copy();
+                preferences.RoamWidth = pixelsWide;
+                preferences.RoamHeight = pixelsHigh;
+                preferences.RoamDiagonally = diagonal.IsChecked == true;
+                if (SaveSettings(preferences, feedback, focus.UpdatePetSettings)) refresh();
+            };
+            Setting<Button>("PickRoam").Click += delegate
+            {
+                var preferences = focus.Settings.Copy();
+                preferences.RoamDiagonally = diagonal.IsChecked == true;
+                if (RoamArea.Pick(settingsWindow, preferences) && SaveSettings(preferences, feedback, focus.UpdatePetSettings))
+                    refresh();
+            };
+            Setting<Button>("FollowRoam").Click += delegate
+            {
+                var preferences = focus.Settings.Copy();
+                preferences.RoamCenterX = preferences.RoamCenterY = null;
+                if (SaveSettings(preferences, feedback, focus.UpdatePetSettings)) refresh();
+            };
+        }
+
+        private void ShowWorld()
+        {
+            if (meadow == null)
+            {
+                meadow = new WorldWindow(world, focus);
+                meadow.Closed += delegate { meadow = null; };
+            }
+            meadow.Show();
+        }
+
+        private void SetUpCodexPage()
+        {
+            var show = Setting<CheckBox>("ShowCodex");
+            var celebrate = Setting<CheckBox>("Celebrate");
+            var weekly = Setting<CheckBox>("WeeklyUsage");
+            var progress = Setting<CheckBox>("CodexProgress");
+            var feedback = Setting<TextBlock>("CodexFeedback");
+            show.IsChecked = focus.Settings.ShowCodex;
+            celebrate.IsChecked = focus.Settings.Celebrate;
+            weekly.IsChecked = focus.Settings.WeeklyUsage;
+            progress.IsChecked = focus.Settings.CodexProgress;
+            RoutedEventHandler change = delegate
+            {
+                var preferences = focus.Settings.Copy();
+                preferences.ShowCodex = show.IsChecked == true;
+                preferences.Celebrate = celebrate.IsChecked == true;
+                preferences.WeeklyUsage = weekly.IsChecked == true;
+                preferences.CodexProgress = progress.IsChecked == true;
+                SaveSettings(preferences, feedback, focus.UpdatePetSettings);
+            };
+            show.Click += change;
+            celebrate.Click += change;
+            weekly.Click += change;
+            progress.Click += change;
+            Setting<Button>("PreviewCodex").Click += delegate { focus.PreviewCodex(); };
+            Setting<Button>("ConnectCodex").Click += delegate { ConfigureCodex(true, feedback); };
+            Setting<Button>("DisconnectCodex").Click += delegate { ConfigureCodex(false, feedback); };
+        }
+
+        private void ConfigureCodex(bool install, TextBlock feedback)
+        {
+            try
+            {
+                CodexHooks.Configure(CodexHooks.ConfigPath, install);
+                if (!install) focus.ClearCodex();
+                feedback.Text = install ? "Shinx hooks installed. Reload VS Code and trust them in Codex." :
+                    "Shinx hooks removed. Reload VS Code to apply the change.";
+            }
+            catch (Exception error)
+            {
+                feedback.Text = "Couldn’t update Codex hooks. " + error.Message;
+            }
+        }
+
+        private bool TrySave(string apps, string sites, string delay, bool sound, bool tabChase, TextBlock feedback)
         {
             int seconds;
             var executables = FocusSettings.Lines(apps).Select(FocusSettings.NormalizeApp).ToArray();
@@ -194,27 +388,37 @@ namespace ShinxWidget
                 feedback.Text = "Choose a wait between 2 and 60 seconds.";
             else
             {
-                var rules = new FocusSettings
-                {
-                    Apps = executables.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
-                    Sites = domains.Distinct().ToArray(),
-                    DelaySeconds = seconds,
-                    Sound = sound
-                };
-                try
-                {
-                    rules.Save();
-                    focus.UpdateSettings(rules);
-                    feedback.Text = "Settings saved.";
-                    return true;
-                }
-                catch (IOException) { feedback.Text = "Windows couldn’t save the settings."; }
-                catch (UnauthorizedAccessException) { feedback.Text = "Windows couldn’t save the settings."; }
+                var rules = focus.Settings.Copy();
+                rules.Apps = executables.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                rules.Sites = domains.Distinct().ToArray();
+                rules.DelaySeconds = seconds;
+                rules.Sound = sound;
+                rules.TabChase = tabChase;
+                return SaveSettings(rules, feedback, focus.UpdateSettings);
             }
             return false;
         }
 
+        private static bool SaveSettings(FocusSettings settings, TextBlock feedback, Action<FocusSettings> apply)
+        {
+            try
+            {
+                settings.Save();
+                apply(settings);
+                feedback.Text = "Settings saved.";
+                return true;
+            }
+            catch (IOException) { feedback.Text = "Windows couldn’t save the settings."; }
+            catch (UnauthorizedAccessException) { feedback.Text = "Windows couldn’t save the settings."; }
+            return false;
+        }
+
         private void OpenDemo()
+        {
+            OpenDemo(false);
+        }
+
+        private void OpenDemo(bool practice)
         {
             if (demo == null)
             {
@@ -227,7 +431,6 @@ namespace ShinxWidget
                     WindowStartupLocation = WindowStartupLocation.CenterScreen,
                     Content = new TextBlock
                     {
-                        Text = "Keep this window active and watch Shinx close it. Click Shinx or switch windows to interrupt.",
                         TextWrapping = TextWrapping.Wrap,
                         VerticalAlignment = VerticalAlignment.Center,
                         Margin = new Thickness(24),
@@ -237,8 +440,11 @@ namespace ShinxWidget
                 demo.Closed += delegate { demo = null; };
                 demo.Show();
             }
+            ((TextBlock)demo.Content).Text = practice ?
+                "Keep this window active. Use the chase controls to stall Shinx until the timer runs out." :
+                "Keep this window active and watch Shinx close it. Click Shinx or switch windows to interrupt.";
             demo.Activate();
-            focus.ArmDemo(new WindowInteropHelper(demo).Handle);
+            focus.ArmDemo(new WindowInteropHelper(demo).Handle, practice);
         }
 
         public void Dispose()
@@ -246,6 +452,7 @@ namespace ShinxWidget
             tray.Visible = false;
             tray.ContextMenuStrip.Dispose();
             tray.Dispose();
+            focus.StatusChanged -= UpdateStatusLabels;
             focus.Dispose();
             bridge.Dispose();
             icon.Dispose();

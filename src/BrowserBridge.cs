@@ -35,6 +35,7 @@ namespace ShinxWidget
         private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
         private readonly ConcurrentDictionary<NamedPipeServerStream, BrowserTab> tabs =
             new ConcurrentDictionary<NamedPipeServerStream, BrowserTab>();
+        internal readonly ConcurrentQueue<CodexUpdate> CodexUpdates = new ConcurrentQueue<CodexUpdate>();
         private readonly object listenerLock = new object();
         private NamedPipeServerStream listener;
         private volatile bool disposed;
@@ -114,6 +115,12 @@ namespace ShinxWidget
                 while (!disposed && (message = ReadFrame(stream)) != null)
                 {
                     var data = json.DeserializeObject(Utf8.GetString(message)) as Dictionary<string, object>;
+                    var codex = CodexUpdate.FromPipe(data);
+                    if (codex != null)
+                    {
+                        CodexUpdates.Enqueue(codex);
+                        return;
+                    }
                     BrowserTab candidate = data != null ? ReadTab(data, stream) : null;
                     if (candidate != null)
                         tabs[stream] = candidate;
@@ -172,6 +179,15 @@ namespace ShinxWidget
             }
             catch (TimeoutException) { }
             catch (IOException) { }
+        }
+
+        internal static void SendLocal(string message)
+        {
+            using (var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous))
+            {
+                pipe.Connect(160);
+                WriteFrame(pipe, Utf8.GetBytes(message));
+            }
         }
 
         private static void CopyFrames(Stream source, Stream destination)

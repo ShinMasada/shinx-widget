@@ -180,16 +180,25 @@ namespace ShinxWidget
             return info.Work;
         }
 
-        internal static void ConfigureOverlay(IntPtr window)
+        internal static void ConfigureOverlay(IntPtr window, bool clickThrough = false)
         {
             long oldStyle = GetWindowLongPtr(window, GwlExStyle).ToInt64();
-            SetWindowLongPtr(window, GwlExStyle, new IntPtr(oldStyle | WsExNoActivate | WsExToolWindow));
+            const int wsExTransparent = 0x20;
+            long style = oldStyle | WsExNoActivate | WsExToolWindow;
+            if (clickThrough) style |= wsExTransparent;
+            SetWindowLongPtr(window, GwlExStyle, new IntPtr(style));
         }
 
         internal static void MoveOverlay(IntPtr window, int x, int y)
         {
             const uint noSizeNoZOrderNoActivate = 0x0001 | 0x0004 | 0x0010 | 0x0200;
             SetWindowPos(window, IntPtr.Zero, x, y, 0, 0, noSizeNoZOrderNoActivate);
+        }
+
+        internal static void SizeOverlay(IntPtr window, Rectangle bounds)
+        {
+            const uint noZOrder = 0x0004;
+            SetWindowPos(window, IntPtr.Zero, bounds.Left, bounds.Top, bounds.Width, bounds.Height, noZOrder);
         }
     }
 }
