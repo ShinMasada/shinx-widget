@@ -25,9 +25,9 @@ namespace ShinxWidget
     {
         private Task<WeeklyLimit> serverRead, sessionRead;
         private double nextServerRead, nextSessionRead;
-        private string activeSession, readingSession;
+        private string activeSession, activeTranscript, readingSession, readingTranscript;
         private WeeklyLimit serverLimit, sessionLimit;
-        private bool queriedServer, queriedSession;
+        private bool queriedSession;
 
         internal string Update(double now, bool visible, string session, string transcript)
         {
@@ -38,45 +38,51 @@ namespace ShinxWidget
                 queriedSession = false;
                 nextSessionRead = now;
             }
+            if (activeTranscript != transcript)
+            {
+                activeTranscript = transcript;
+                nextSessionRead = now;
+            }
             if (sessionRead != null && sessionRead.IsCompleted)
             {
                 var limit = Result(sessionRead);
-                if (readingSession == session)
+                if (readingSession == session && readingTranscript == transcript)
                 {
                     queriedSession = true;
-                    if (limit != null) sessionLimit = limit;
+                    if (limit != null && (sessionLimit == null || limit.ObservedAt >= sessionLimit.ObservedAt))
+                        sessionLimit = limit;
                 }
                 sessionRead = null;
             }
             if (serverRead != null && serverRead.IsCompleted)
             {
-                serverLimit = Result(serverRead);
+                var limit = Result(serverRead);
+                if (limit != null) serverLimit = limit;
+                nextServerRead = now + (limit == null ? 30 : 90);
                 serverRead = null;
-                queriedServer = true;
             }
             if (!visible) return null;
-            if (session != null && sessionRead == null && now >= nextSessionRead)
+            if (sessionRead == null && now >= nextSessionRead)
             {
                 readingSession = session;
-                nextSessionRead = now + 2.5;
-                sessionRead = Task.Run(() => ReadSession(session, transcript));
+                readingTranscript = transcript;
+                nextSessionRead = now + 4;
+                sessionRead = Task.Run(() => ReadLocal(session, transcript));
             }
             long wall = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            if (sessionLimit != null && sessionLimit.IsCurrent(wall))
-                return Label(sessionLimit);
-            if (serverRead == null && now >= nextServerRead && (session == null || queriedSession))
-            {
-                nextServerRead = now + 90;
+            var best = new[] { sessionLimit, serverLimit }.Where(limit => limit != null && limit.IsCurrent(wall))
+                .OrderByDescending(limit => limit.ObservedAt).FirstOrDefault();
+            if (serverRead == null && now >= nextServerRead && queriedSession &&
+                (best == null || wall - best.ObservedAt >= 120))
                 serverRead = Task.Run(() => Read(FindExecutable()));
-            }
-            if (serverLimit != null && serverLimit.IsCurrent(wall) && wall - serverLimit.ObservedAt < 300)
-                return Label(serverLimit);
-            return serverRead != null || !queriedServer ? "Checking weekly usage…" : "Waiting for weekly usage…";
+            if (best != null) return Label(best, wall);
+            return serverRead != null || !queriedSession ? "Checking weekly usage…" : "Weekly usage unavailable";
         }
 
-        private static string Label(WeeklyLimit limit)
+        private static string Label(WeeklyLimit limit, long now)
         {
-            return String.Format("Weekly · {0}% left", limit.Remaining);
+            return String.Format("Weekly · {0}% left{1}", limit.Remaining,
+                now - limit.ObservedAt >= 300 ? " (last seen)" : "");
         }
 
         private static WeeklyLimit Result(Task<WeeklyLimit> task)
@@ -177,8 +183,7 @@ namespace ShinxWidget
         internal static WeeklyLimit ParseWeekly(Dictionary<string, object> result, long observedAt)
         {
             var perBucket = Dict(result, "rateLimitsByLimitId");
-            var bucket = Dict(perBucket, "codex") ?? Dict(result, "rateLimits");
-            return ParseBucket(bucket, observedAt);
+            return ParseBucket(Dict(perBucket, "codex"), observedAt) ?? ParseBucket(Dict(result, "rateLimits"), observedAt);
         }
 
         private static WeeklyLimit ParseBucket(Dictionary<string, object> bucket, long observedAt)
@@ -207,40 +212,86 @@ namespace ShinxWidget
             return null;
         }
 
-        internal static WeeklyLimit ReadSession(string session, string transcript)
+        internal static WeeklyLimit ReadLocal(string session, string transcript)
         {
+            WeeklyLimit active = null;
             try
             {
                 string path = FindTranscript(session, transcript);
-                return path == null ? null : ReadTranscriptTail(path);
+                long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                active = TryReadTranscript(path);
+                if (active != null && !active.IsCurrent(now)) active = null;
+                if (active != null && now - active.ObservedAt < 90) return active;
+
+                // An unrelated turn can arrive before its own transcript has recorded the account's rate limits.
+                // Use the latest weekly snapshot from the same Codex profile while the active file catches up.
+                var recent = RecentTranscripts(path).Select(file => TryReadTranscript(file.FullName))
+                    .Where(limit => limit != null && limit.IsCurrent(now) && now - limit.ObservedAt < 30 * 60)
+                    .OrderByDescending(limit => limit.ObservedAt).FirstOrDefault();
+                return recent != null && (active == null || recent.ObservedAt > active.ObservedAt) ? recent : active;
             }
+            catch (IOException) { return active; }
+            catch (UnauthorizedAccessException) { return active; }
+            catch (ArgumentException) { return active; }
+        }
+
+        private static WeeklyLimit TryReadTranscript(string path)
+        {
+            if (path == null) return null;
+            try { return ReadTranscriptTail(path); }
             catch (IOException) { return null; }
             catch (UnauthorizedAccessException) { return null; }
-            catch (ArgumentException) { return null; }
+        }
+
+        private static IEnumerable<string> CodexRoots()
+        {
+            string custom = Environment.GetEnvironmentVariable("CODEX_HOME");
+            if (!String.IsNullOrWhiteSpace(custom) && Path.IsPathRooted(custom))
+                return new[] { Path.GetFullPath(custom) };
+            return LocalProfiles().Select(profile => Path.Combine(profile, ".codex"));
+        }
+
+        private static IEnumerable<string> DatedFolders(string root, int days)
+        {
+            for (int i = 0; i < days; i++)
+            {
+                var day = DateTime.Today.AddDays(-i);
+                yield return Path.Combine(root, "sessions", day.ToString("yyyy", CultureInfo.InvariantCulture),
+                    day.ToString("MM", CultureInfo.InvariantCulture), day.ToString("dd", CultureInfo.InvariantCulture));
+            }
+        }
+
+        private static IEnumerable<FileInfo> RecentTranscripts(string excluded)
+        {
+            var root = CodexRoots().FirstOrDefault(candidate => Directory.Exists(Path.Combine(candidate, "sessions")) &&
+                (excluded == null || excluded.StartsWith(candidate.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar,
+                    StringComparison.OrdinalIgnoreCase)));
+            if (root == null) return Enumerable.Empty<FileInfo>();
+            DateTime cutoff = DateTime.UtcNow.AddMinutes(-30);
+            return DatedFolders(root, 2).Where(Directory.Exists)
+                .SelectMany(folder => new DirectoryInfo(folder).EnumerateFiles("rollout-*.jsonl"))
+                .Where(file => file.LastWriteTimeUtc > cutoff && !String.Equals(file.FullName, excluded, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(file => file.LastWriteTimeUtc).Take(6);
         }
 
         private static string FindTranscript(string session, string transcript)
         {
             if (String.IsNullOrEmpty(session) || session.Length > 128 ||
                 session.Any(c => !Char.IsLetterOrDigit(c) && c != '-' && c != '_')) return null;
-            var roots = new[] { Environment.GetEnvironmentVariable("CODEX_HOME") }
-                .Concat(LocalProfiles().Select(profile => Path.Combine(profile, ".codex")))
-                .Where(path => !String.IsNullOrWhiteSpace(path) && Path.IsPathRooted(path)).Distinct(StringComparer.OrdinalIgnoreCase);
-            string suffix = session + ".jsonl";
+            string suffix = "-" + session + ".jsonl";
             string hinted = !String.IsNullOrWhiteSpace(transcript) && Path.IsPathRooted(transcript) &&
-                Path.GetFileName(transcript).EndsWith(suffix, StringComparison.OrdinalIgnoreCase) ? Path.GetFullPath(transcript) : null;
-            foreach (string root in roots)
+                transcript.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase) ? Path.GetFullPath(transcript) : null;
+            foreach (string root in CodexRoots())
             {
                 string sessions = Path.GetFullPath(Path.Combine(root, "sessions"));
-                if (hinted != null && hinted.StartsWith(sessions + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
-                    File.Exists(hinted)) return hinted;
-                for (int i = 0; i < 7; i++)
+                string archive = Path.GetFullPath(Path.Combine(root, "archived_sessions"));
+                if (hinted != null && (hinted.StartsWith(sessions + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                    hinted.StartsWith(archive + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) && File.Exists(hinted))
+                    return hinted;
+                foreach (string folder in DatedFolders(root, 7).Concat(new[] { archive }))
                 {
-                    var day = DateTime.Today.AddDays(-i);
-                    string folder = Path.Combine(sessions, day.ToString("yyyy", CultureInfo.InvariantCulture),
-                        day.ToString("MM", CultureInfo.InvariantCulture), day.ToString("dd", CultureInfo.InvariantCulture));
                     if (!Directory.Exists(folder)) continue;
-                    string candidate = Directory.EnumerateFiles(folder, "rollout-*-" + suffix).FirstOrDefault();
+                    string candidate = Directory.EnumerateFiles(folder, "rollout-*" + suffix).FirstOrDefault();
                     if (candidate != null) return candidate;
                 }
             }
@@ -249,21 +300,25 @@ namespace ShinxWidget
 
         internal static WeeklyLimit ReadTranscriptTail(string path)
         {
-            const int limit = 768 * 1024;
-            string[] lines;
-            bool partial;
             using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
-                long start = Math.Max(0, stream.Length - limit);
-                partial = start > 0;
-                stream.Seek(start, SeekOrigin.Begin);
-                byte[] bytes = new byte[(int)Math.Min(limit, Math.Max(0, stream.Length - start))];
-                int total = 0, count;
-                while (total < bytes.Length && (count = stream.Read(bytes, total, bytes.Length - total)) > 0) total += count;
-                lines = Encoding.UTF8.GetString(bytes, 0, total).Split('\n');
+                long end = stream.Length;
+                var latest = ReadTail(stream, end, 768 * 1024);
+                return latest ?? (end > 768 * 1024 ? ReadTail(stream, end, 4 * 1024 * 1024) : null);
             }
+        }
+
+        private static WeeklyLimit ReadTail(Stream stream, long end, int limit)
+        {
+            long start = Math.Max(0, end - limit);
+            stream.Seek(start, SeekOrigin.Begin);
+            byte[] bytes = new byte[(int)(end - start)];
+            int total = 0, count;
+            while (total < bytes.Length && (count = stream.Read(bytes, total, bytes.Length - total)) > 0) total += count;
+            string[] lines = Encoding.UTF8.GetString(bytes, 0, total).Split('\n');
             var json = new JavaScriptSerializer();
-            for (int i = lines.Length - 1; i >= (partial ? 1 : 0); i--)
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            for (int i = lines.Length - 1; i >= (start > 0 ? 1 : 0); i--)
             {
                 string line = lines[i].Trim();
                 if (line.IndexOf("\"token_count\"", StringComparison.Ordinal) < 0 ||
@@ -278,7 +333,7 @@ namespace ShinxWidget
                     if (!DateTimeOffset.TryParse(Value(item, "timestamp") as string, CultureInfo.InvariantCulture,
                         DateTimeStyles.AssumeUniversal, out stamp)) continue;
                     var weekly = ParseBucket(Dict(payload, "rate_limits"), stamp.ToUnixTimeSeconds());
-                    if (weekly != null) return weekly;
+                    if (weekly != null && weekly.IsCurrent(now)) return weekly;
                 }
                 catch (ArgumentException) { }
                 catch (InvalidOperationException) { }

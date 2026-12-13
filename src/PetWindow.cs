@@ -150,14 +150,14 @@ namespace ShinxWidget
         private readonly PetDrawing drawing;
         private readonly CareMenu careMenu;
         private readonly SpriteClip idle, walk, rest, sleep, eat, play, tap;
-        private readonly SpriteFrame awakeArt, restArt, sleepArt, frontalPixel;
+        private readonly SpriteFrame awakeArt, restArt, sleepArt;
         private readonly Stream cryAudio;
         private readonly SoundPlayer cry;
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private IntPtr handle;
         private Point dragOrigin, dragCenter;
         private bool pressed, dragged;
-        private int direction;
+        private int direction, idleDirection = 7;
         private double poseSince, petSince = -10, rippleSince = -10, celebrationSince = -10;
         private double berrySince = -10;
         private BitmapSource snack;
@@ -191,7 +191,6 @@ namespace ShinxWidget
             play = new SpriteClip(animations, "Pose");
             tap = new SpriteClip(animations, "Attack");
             awakeArt = new SpriteFrame(SpriteClip.LoadArtwork("Awake", new Int32Rect(100, 103, 346, 296)), 77);
-            frontalPixel = new SpriteFrame(PixelPortrait(awakeArt.Original), 72);
             restArt = new SpriteFrame(SpriteClip.LoadArtwork("Rest", new Int32Rect(67, 76, 191, 132)), 77);
             sleepArt = new SpriteFrame(SpriteClip.LoadArtwork("Sleep", new Int32Rect(52, 72, 196, 148)), 81);
             cryAudio = SpriteClip.OpenAsset("shinx.wav");
@@ -277,6 +276,7 @@ namespace ShinxWidget
             if (travel.LengthSquared < 4) return;
             int sector = (int)Math.Round(Math.Atan2(travel.X, travel.Y) * 4 / Math.PI);
             direction = (sector + 8) % 8;
+            if (Math.Abs(travel.X) > 2) idleDirection = travel.X < 0 ? 7 : 1;
         }
 
         internal void SetPose(PetPose next)
@@ -300,26 +300,6 @@ namespace ShinxWidget
         internal void Impact()
         {
             rippleSince = clock.Elapsed.TotalSeconds;
-        }
-
-        private static BitmapSource PixelPortrait(BitmapSource artwork)
-        {
-            const int width = 35, height = 30;
-            var visual = new DrawingVisual();
-            RenderOptions.SetBitmapScalingMode(visual, BitmapScalingMode.HighQuality);
-            using (var drawing = visual.RenderOpen())
-                drawing.DrawImage(artwork, new Rect(0, 0, width, height));
-            var sampled = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
-            sampled.Render(visual);
-            var converted = new FormatConvertedBitmap(sampled, PixelFormats.Bgra32, null, 0);
-            var pixels = new int[width * height];
-            converted.CopyPixels(pixels, width * 4, 0);
-            // Drop the translucent source shadow before making the sprite's pixels opaque.
-            for (int i = 0; i < pixels.Length; i++)
-                pixels[i] = (uint)pixels[i] >> 24 < 185 ? 0 : (pixels[i] & 0x00FFFFFF) | unchecked((int)0xFF000000);
-            var result = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, width * 4);
-            result.Freeze();
-            return result;
         }
 
         internal void ShowCodex(string status, string usage, string progress)
@@ -371,14 +351,10 @@ namespace ShinxWidget
                 frame = pose == PetPose.Sleep ? sleepArt : (pose == PetPose.Rest ? restArt : awakeArt);
                 if (pose == PetPose.Sleep) breath = Math.Round(Math.Sin(age * 2 * Math.PI / 4) * 4) / 4;
             }
-            else if (direction == 0 && (pose == PetPose.Idle || pose == PetPose.Rest))
-            {
-                frame = frontalPixel;
-                breath = Math.Sin(age * 2.4) > 0.82 ? 1 : 0;
-            }
             else
             {
-                frame = animation.At(direction, age, pose == PetPose.Walk || pose == PetPose.Sleep ||
+                int facing = pose == PetPose.Idle ? idleDirection : direction;
+                frame = animation.At(facing, age, pose == PetPose.Walk || pose == PetPose.Sleep ||
                     pose == PetPose.Eat || pose == PetPose.Play);
             }
             Point? local = tapPoint.HasValue ? (Point?)drawing.PointFromScreen(tapPoint.Value) : null;

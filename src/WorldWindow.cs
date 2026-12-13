@@ -52,6 +52,14 @@ namespace ShinxWidget
             internal Vector Scatter;
             internal Actor Target;
             internal double StartedAt, Duration;
+            internal bool NewFriend;
+        }
+
+        private sealed class Friendship
+        {
+            internal Actor Friend;
+            internal WorldFriendCelebration Effect;
+            internal double StartedAt;
         }
 
         internal sealed class PouchItem
@@ -83,6 +91,7 @@ namespace ShinxWidget
         private readonly List<Actor> actors = new List<Actor>();
         private readonly List<Bush> bushes = new List<Bush>();
         private readonly List<BerryFlight> flights = new List<BerryFlight>();
+        private readonly List<Friendship> friendships = new List<Friendship>();
         private readonly List<Button> clearingButtons = new List<Button>();
         private Visitor selected = WorldCatalog.Lead;
         private int clearing;
@@ -196,6 +205,7 @@ namespace ShinxWidget
             actors.Clear();
             bushes.Clear();
             flights.Clear();
+            friendships.Clear();
             map.Children.Clear();
             pendingBush = -1;
             playgroundPending = false;
@@ -410,6 +420,7 @@ namespace ShinxWidget
             string fruit = berry;
             if (state.Count(fruit) == 0) return;
             var visitor = selected;
+            bool befriended = false;
             try
             {
                 if (visitor == WorldCatalog.Lead)
@@ -423,13 +434,13 @@ namespace ShinxWidget
                 }
                 else
                 {
-                    bool befriended = state.Gift(visitor, fruit);
+                    befriended = state.Gift(visitor, fruit);
                     Status(befriended ? visitor.Name + " is your friend and joined your Pokédex!" :
                         visitor.Name + (fruit == visitor.Favorite ? " loved the " : " enjoyed the ") + WorldCatalog.BerryName(fruit) + " Berry.");
                 }
                 UpdateVisitor();
                 StartFlight(fruit, new Point(MeadowArtwork.Width * 0.60, MeadowArtwork.Height - 6),
-                    new Vector(), actors.First(actor => actor.Visitor == visitor), clock.Elapsed.TotalSeconds, 0.64);
+                    new Vector(), actors.First(actor => actor.Visitor == visitor), clock.Elapsed.TotalSeconds, 0.64, befriended);
             }
             catch (IOException) { Status("Couldn’t save the berry gift."); }
             catch (UnauthorizedAccessException) { Status("Couldn’t save the berry gift."); }
@@ -566,7 +577,8 @@ namespace ShinxWidget
             button.Foreground = active ? Color("#252D23") : Ink("Paper");
         }
 
-        private void StartFlight(string fruit, Point start, Vector scatter, Actor target, double startedAt, double duration)
+        private void StartFlight(string fruit, Point start, Vector scatter, Actor target, double startedAt, double duration,
+            bool newFriend = false)
         {
             var image = new Image { Source = WorldArtwork.Berry(fruit), Width = 28, Height = 28, IsHitTestVisible = false };
             RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.NearestNeighbor);
@@ -575,7 +587,7 @@ namespace ShinxWidget
             Canvas.SetTop(image, start.Y - 14);
             map.Children.Add(image);
             flights.Add(new BerryFlight { Image = image, Start = start, Scatter = scatter, Target = target,
-                StartedAt = startedAt, Duration = duration });
+                StartedAt = startedAt, Duration = duration, NewFriend = newFriend });
         }
 
         private void UpdateFlights(double now)
@@ -590,7 +602,14 @@ namespace ShinxWidget
                 {
                     map.Children.Remove(flight.Image);
                     flights.RemoveAt(i);
-                    if (flight.Target != null) React(flight.Target, now, 1.55);
+                    if (flight.Target != null) React(flight.Target, now, flight.NewFriend ? 2.3 : 1.55);
+                    if (flight.NewFriend)
+                    {
+                        var effect = new WorldFriendCelebration(flight.Target.Visitor.Name);
+                        Panel.SetZIndex(effect, 1100);
+                        map.Children.Add(effect);
+                        friendships.Add(new Friendship { Effect = effect, Friend = flight.Target, StartedAt = now });
+                    }
                     continue;
                 }
                 Point landing = flight.Target == null ? new Point(MeadowArtwork.Width * 0.59, MeadowArtwork.Height - 3) :
@@ -608,6 +627,22 @@ namespace ShinxWidget
                 }
                 Canvas.SetLeft(flight.Image, at.X - 14);
                 Canvas.SetTop(flight.Image, at.Y - 14);
+            }
+        }
+
+        private void UpdateFriendships(double now)
+        {
+            for (int i = friendships.Count - 1; i >= 0; i--)
+            {
+                var friendship = friendships[i];
+                double age = now - friendship.StartedAt;
+                if (age < WorldFriendCelebration.Duration)
+                    friendship.Effect.Update(friendship.Friend.Position, age);
+                else
+                {
+                    map.Children.Remove(friendship.Effect);
+                    friendships.RemoveAt(i);
+                }
             }
         }
 
@@ -828,6 +863,7 @@ namespace ShinxWidget
             breeze.Update(now, actors.Any(actor => actor.Playing && actor.SocialUntil > now &&
                 (actor.Position - Playground).Length < 64));
             UpdateFlights(now);
+            UpdateFriendships(now);
         }
 
         private static void Place(Actor actor, Point at)

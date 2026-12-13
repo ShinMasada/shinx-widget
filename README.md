@@ -19,7 +19,7 @@ Settings opens when you launch the executable. To reopen it, double-click Shinx,
 
 - To quit, right-click Shinx or its tray icon and choose **Exit Shinx Widget**. The same button is at the bottom of Settings.
 - In **Focus rules**, enter one executable per line under **Desktop apps**, such as `steam.exe`, or use **Browse for an app**. Set the delay and choose **Start focus**. Use **Try a test window** to see the close animation first. Switching windows or clicking Shinx during the approach interrupts it. Focus starts off each time you launch the widget.
-- In **Shinx behavior**, choose automatic pacing, rest in place, or sleep in place between focus actions. In automatic mode Shinx faces forward between short back-and-forth walks and occasionally hops. **Walk now** starts a short stroll. **Bring Shinx back** returns it to your drawn area or to the bottom corner of your current monitor. Classic pixel art is the default. Uncheck **Use classic pixel art** for high-resolution stationary poses and softened walking frames.
+- In **Shinx behavior**, choose automatic pacing, rest in place, or sleep in place between focus actions. In automatic mode Shinx pauses in a three-quarter pose between short back-and-forth walks and occasionally hops. **Walk now** starts a short stroll. **Bring Shinx back** returns it to your drawn area or to the bottom corner of your current monitor. Classic pixel art is the default. Uncheck **Use classic pixel art** for high-resolution stationary poses and softened walking frames.
 - Under **Desktop roaming area**, choose **Draw area on screen** to drag out a fixed rectangle, or use **Follow Shinx’s spot** to center roaming around where you place Shinx. Set the width and height and choose **Save roaming**. Turn on **Allow diagonal strolls** to use the height as well as the width. Focus chases still reach their targets.
 
 ## Care for Shinx
@@ -30,7 +30,7 @@ Hover over Shinx or click it to open **Feed**, **Play**, **Nap**, and **World**.
 
 Open **World** from the care menu, the tray, or **Shinx behavior**. Explore Cloverbank, Dewfall Grove, and Lantern Hollow to meet 51 Pokémon across the three clearings. Six visitors arrive at a time. Wild visitors are picked by chance, with fewer encounters for rare, Legendary, and Mythical Pokémon. **New visitors** brings in a fresh group. Pokémon take short walks, nap, and sometimes chat or play together. Click the seesaw to send Shinx to the playground. Use **Show Pokémon names** to toggle meadow labels.
 
-A favorite berry gives two friendship points. Other berries give one. At four points the Pokémon becomes your friend and appears in the **Pokédex**. Friends have a gold heart above them even when names are hidden. Click a friend’s Pokédex entry to find it in its clearing. Tap a berry bush and Shinx walks over. When Shinx arrives, the berries pop out and fly toward your pouch. Each bush regrows in 22 seconds. The shared pouch includes Oran, Pecha, Cheri, Chesto, Rawst, Aspear, Lum, and Sitrus Berries. Berries, friendship, Pokédex entries, and the name preference persist between sessions.
+A favorite berry gives two friendship points. Other berries give one. At four points the Pokémon becomes your friend, celebrates when the berry lands, and appears in the **Pokédex**. Friends have a gold heart above them even when names are hidden. Click a friend’s Pokédex entry to find it in its clearing. Tap a berry bush and Shinx walks over. When Shinx arrives, the berries pop out and fly toward your pouch. Each bush regrows in 22 seconds. The shared pouch includes Oran, Pecha, Cheri, Chesto, Rawst, Aspear, Lum, and Sitrus Berries. Berries, friendship, Pokédex entries, and the name preference persist between sessions.
 
 ## Show Codex activity in VS Code
 
@@ -42,7 +42,7 @@ A favorite berry gives two friendship points. Other berries give one. At four po
 
 **Show elapsed time and completed plan steps** adds a timer to the active turn. When Codex publishes a supported plan update, the widget also shows completed versus total steps. Plan counts can change as Codex revises the plan. [Codex plan events](https://learn.chatgpt.com/docs/app-server#turn-events)
 
-While a local turn is active, **Show weekly Codex usage while working** adds the remaining percentage to the bubble. Shinx checks the latest seven-day rate-limit snapshot from the active local Codex session and falls back to the installed Codex app server when needed. If Codex has yet to report a current seven-day limit, Shinx shows **Waiting for weekly usage…** until it receives one. [Codex rate limits](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt)
+While a local turn is active, **Show weekly Codex usage while working** adds the remaining percentage to the bubble. Shinx checks the active session, recent sessions from the same Codex profile, and the installed Codex app server as needed. A snapshot at least five minutes old is marked **last seen**. Expired snapshots are discarded. [Codex rate limits](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt)
 
 ## Close browser tabs
 
