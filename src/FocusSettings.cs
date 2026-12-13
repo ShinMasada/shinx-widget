@@ -41,6 +41,7 @@ namespace ShinxWidget
         public int? RoamCenterX { get; set; }
         public int? RoamCenterY { get; set; }
         public bool CodexProgress { get; set; }
+        public bool ShinyEncounters { get; set; }
 
         internal PetMode Mode
         {
@@ -66,6 +67,7 @@ namespace ShinxWidget
             RoamWidth = 150;
             RoamHeight = 90;
             CodexProgress = true;
+            ShinyEncounters = true;
         }
 
         internal static FocusSettings Load()

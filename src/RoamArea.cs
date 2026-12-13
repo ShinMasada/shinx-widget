@@ -40,12 +40,27 @@ namespace ShinxWidget
                 Math.Max(bounds.Top, Math.Min(bounds.Bottom, position.Y)));
         }
 
-        internal static Point Destination(Rect bounds, Point current, int side, bool diagonal)
+        internal static Point Destination(Rect bounds, Point current, double scale, bool diagonal, Random random)
         {
-            double x = side < 0 ? bounds.Left : bounds.Right;
-            double y = !diagonal ? current.Y :
-                (current.Y < bounds.Top + bounds.Height / 2 ? bounds.Bottom : bounds.Top);
-            return new Point(x, y);
+            Point best = current;
+            double bestLength = 0;
+            for (int attempt = 0; attempt < 12; attempt++)
+            {
+                double angle = diagonal && random.Next(10) >= 4 ? random.NextDouble() * 2 * Math.PI :
+                    (random.Next(2) == 0 ? 0 : Math.PI);
+                double distance = (14 + 30 * random.NextDouble()) * scale;
+                var offset = new Vector(Math.Cos(angle) * distance, Math.Sin(angle) * distance);
+                var point = Clamp(bounds, current + offset);
+                double length = (point - current).Length;
+                if (length >= 12 * scale) return point;
+                if (length <= bestLength) continue;
+                best = point;
+                bestLength = length;
+            }
+            if (bestLength >= 3 * scale) return best;
+            double farSide = current.X - bounds.Left > bounds.Right - current.X ? bounds.Left : bounds.Right;
+            double step = Math.Min(12 * scale, Math.Abs(farSide - current.X));
+            return new Point(current.X + Math.Sign(farSide - current.X) * step, current.Y);
         }
 
         internal static bool Pick(Window owner, FocusSettings settings)

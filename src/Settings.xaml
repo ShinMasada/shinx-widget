@@ -147,7 +147,7 @@
                     <TextBlock Style="{StaticResource Hint}" Text="Choose what Shinx does between focus actions." Margin="0,0,0,12" />
                     <Border Background="#1A2A42" CornerRadius="10" Padding="14">
                         <StackPanel>
-                            <RadioButton x:Name="Automatic" GroupName="PetMode" Content="Walk back and forth automatically" Foreground="#EBF1FC" Padding="6,2" />
+                            <RadioButton x:Name="Automatic" GroupName="PetMode" Content="Take short strolls automatically" Foreground="#EBF1FC" Padding="6,2" />
                             <RadioButton x:Name="Rest" GroupName="PetMode" Content="Rest in place" Foreground="#EBF1FC" Padding="6,2" Margin="0,10,0,0" />
                             <RadioButton x:Name="Sleep" GroupName="PetMode" Content="Sleep in place" Foreground="#EBF1FC" Padding="6,2" Margin="0,10,0,0" />
                         </StackPanel>
@@ -167,7 +167,7 @@
                                 <TextBlock Text="Height" VerticalAlignment="Center" Margin="14,0,6,0" />
                                 <TextBox x:Name="RoamHeight" Width="55" MaxLength="4" AutomationProperties.Name="Roaming height" />
                             </WrapPanel>
-                            <CheckBox x:Name="RoamDiagonally" Content="Allow diagonal strolls" Foreground="#EBF1FC" Margin="0,10,0,0" />
+                            <CheckBox x:Name="RoamDiagonally" Content="Roam anywhere inside the rectangle" Foreground="#EBF1FC" Margin="0,10,0,0" />
                             <WrapPanel Margin="0,10,0,0">
                                 <Button x:Name="SaveRoam" Content="Save roaming" Margin="0,0,6,4" />
                                 <Button x:Name="PickRoam" Content="Draw area on screen" Margin="0,0,6,4" />
@@ -176,6 +176,8 @@
                         </StackPanel>
                     </Border>
                     <CheckBox x:Name="PixelArt" Content="Use classic pixel art" Foreground="#EBF1FC" Margin="0,20,0,0" />
+                    <CheckBox x:Name="ShinyEncounters" Content="Allow shiny Pokémon in World (1 in 150 per wild visitor)"
+                              Foreground="#EBF1FC" Margin="0,12,0,0" />
                     <TextBlock Style="{StaticResource Hint}" Text="Hover over Shinx for Feed, Play, Nap, and World. Drag Shinx to pick a new spot." Margin="0,14,0,0" />
                     <TextBlock x:Name="PetFeedback" Style="{StaticResource Hint}" Margin="0,9,0,0" AutomationProperties.LiveSetting="Polite" />
                 </StackPanel>

@@ -255,6 +255,14 @@ namespace ShinxWidget
             var pixel = Setting<CheckBox>("PixelArt");
             var feedback = Setting<TextBlock>("PetFeedback");
             pixel.IsChecked = focus.Settings.ClassicArt;
+            var shiny = Setting<CheckBox>("ShinyEncounters");
+            shiny.IsChecked = focus.Settings.ShinyEncounters;
+            shiny.Click += delegate
+            {
+                var preferences = focus.Settings.Copy();
+                preferences.ShinyEncounters = shiny.IsChecked == true;
+                if (!SaveSettings(preferences, feedback, focus.UpdatePetSettings)) shiny.IsChecked = focus.Settings.ShinyEncounters;
+            };
             foreach (PetMode mode in Enum.GetValues(typeof(PetMode)))
             {
                 var selected = mode;

@@ -15,6 +15,7 @@ $output = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $executable = Join-Path $output 'ShinxWidget.exe'
 $temporary = Join-Path $output ('ShinxWidget.' + [Guid]::NewGuid().ToString('N') + '.exe')
+$response = "$temporary.rsp"
 $manifest = Join-Path $PSScriptRoot 'src\app.manifest'
 $settings = Join-Path $PSScriptRoot 'src\Settings.xaml'
 $world = Join-Path $PSScriptRoot 'src\World.xaml'
@@ -41,7 +42,9 @@ $assets += @(Get-ChildItem -LiteralPath $worldAssets -Recurse -File | ForEach-Ob
 })
 
 try {
-    & $compiler $options $references $assets $sources
+    $arguments = ($options + @($references) + $assets + @($sources)) | ForEach-Object { '"' + $_ + '"' }
+    Set-Content -LiteralPath $response -Value $arguments -Encoding UTF8
+    & $compiler "@$response"
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
     if (Test-Path -LiteralPath $executable) {
         [IO.File]::Replace($temporary, $executable, [System.Management.Automation.Language.NullString]::Value)
@@ -50,5 +53,6 @@ try {
     }
 } finally {
     if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary }
+    if (Test-Path -LiteralPath $response) { Remove-Item -LiteralPath $response }
 }
 Write-Output $executable

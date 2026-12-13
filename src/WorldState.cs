@@ -19,9 +19,13 @@ namespace ShinxWidget
         internal readonly string Id, Name, Favorite, Greeting;
         internal readonly int Clearing;
         internal readonly EncounterRarity Rarity;
+        internal readonly bool IsShiny;
+        internal readonly Visitor ShinyForm;
+        internal string Key { get { return IsShiny ? Id + "/shiny" : Id; } }
+        internal string DisplayName { get { return IsShiny ? "Shiny " + Name : Name; } }
 
         internal Visitor(string id, string name, int clearing, string favorite, string greeting,
-            EncounterRarity rarity = EncounterRarity.Common)
+            EncounterRarity rarity = EncounterRarity.Common, bool shiny = false)
         {
             Id = id;
             Name = name;
@@ -29,6 +33,8 @@ namespace ShinxWidget
             Favorite = favorite;
             Greeting = greeting;
             Rarity = rarity;
+            IsShiny = shiny;
+            if (!shiny && clearing >= 0) ShinyForm = new Visitor(id, name, clearing, favorite, greeting, rarity, true);
         }
     }
 
@@ -95,17 +101,36 @@ namespace ShinxWidget
             new Visitor("0250", "Ho-Oh", 2, "cheri", "Ho-Oh folds its wings as it lands.", EncounterRarity.Legendary),
         };
 
-        internal static List<Visitor> Encounter(int clearing, int capacity, Random random, Predicate<Visitor> isFriend, Visitor invited)
+        private static readonly Dictionary<string, Visitor> Forms = Visitors.SelectMany(visitor => new[] { visitor, visitor.ShinyForm })
+            .ToDictionary(visitor => visitor.Key);
+
+        internal static Visitor Find(string key)
+        {
+            Visitor visitor;
+            return key != null && Forms.TryGetValue(key, out visitor) ? visitor : null;
+        }
+
+        internal static List<Visitor> Encounter(int clearing, int capacity, Random random, Predicate<Visitor> isFriend,
+            Visitor invited, bool allowShiny, Visitor away)
         {
             var arrived = new List<Visitor>();
-            var locals = Visitors.Where(entry => entry.Clearing == clearing && entry != invited).ToList();
-            var friends = locals.Where(entry => isFriend(entry)).ToList();
-            var wild = locals.Where(entry => !isFriend(entry)).ToList();
-            if (invited != null) arrived.Add(invited);
+            var locals = Visitors.Where(entry => entry.Clearing == clearing && (away == null || entry.Id != away.Id)).ToList();
+            if (invited != null && locals.RemoveAll(entry => entry.Id == invited.Id) > 0) arrived.Add(invited);
+            var friends = locals.SelectMany(entry => new[] { entry, entry.ShinyForm }).Where(entry => isFriend(entry)).ToList();
             while (friends.Count > 0 && arrived.Count < Math.Min(2, capacity))
-                arrived.Add(Draw(friends, random, false));
-            while (arrived.Count < capacity && (wild.Count > 0 || friends.Count > 0))
-                arrived.Add(wild.Count > 0 ? Draw(wild, random, true) : Draw(friends, random, false));
+            {
+                var friend = Draw(friends, random, false);
+                arrived.Add(friend);
+                friends.RemoveAll(entry => entry.Id == friend.Id);
+                locals.RemoveAll(entry => entry.Id == friend.Id);
+            }
+            var wild = locals.Where(entry => !isFriend(entry)).ToList();
+            while (arrived.Count < capacity && locals.Count > 0)
+            {
+                var visitor = wild.Count > 0 ? Draw(wild, random, true) : Draw(locals, random, true);
+                locals.Remove(visitor);
+                arrived.Add(allowShiny && random.Next(150) == 0 ? visitor.ShinyForm : visitor);
+            }
             for (int i = arrived.Count - 1; i > 0; i--)
             {
                 int slot = random.Next(i + 1);
@@ -142,6 +167,7 @@ namespace ShinxWidget
         public Dictionary<string, int> Friendship { get; set; }
         public Dictionary<string, long> ForageReadyAt { get; set; }
         public bool ShowPokemonNames { get; set; }
+        public string DesktopFriend { get; set; }
 
         public WorldSave()
         {
@@ -158,7 +184,8 @@ namespace ShinxWidget
                 Pouch = new Dictionary<string, int>(Pouch),
                 Friendship = new Dictionary<string, int>(Friendship),
                 ForageReadyAt = new Dictionary<string, long>(ForageReadyAt),
-                ShowPokemonNames = ShowPokemonNames
+                ShowPokemonNames = ShowPokemonNames,
+                DesktopFriend = DesktopFriend
             };
         }
     }
@@ -200,12 +227,31 @@ namespace ShinxWidget
         internal int Bond(Visitor visitor)
         {
             int points;
-            return data.Friendship.TryGetValue(visitor.Id, out points) ? Math.Max(0, Math.Min(FriendAt, points)) : 0;
+            return data.Friendship.TryGetValue(visitor.Key, out points) ? Math.Max(0, Math.Min(FriendAt, points)) : 0;
         }
 
         internal int FriendCount
         {
-            get { return WorldCatalog.Visitors.Count(visitor => Bond(visitor) == FriendAt); }
+            get { return WorldCatalog.Visitors.Count(visitor => Bond(visitor) == FriendAt || Bond(visitor.ShinyForm) == FriendAt); }
+        }
+
+        internal Visitor DesktopFriend
+        {
+            get
+            {
+                var visitor = WorldCatalog.Find(data.DesktopFriend);
+                return visitor != null && Bond(visitor) == FriendAt ? visitor : null;
+            }
+        }
+
+        internal bool SetDesktopFriend(Visitor visitor)
+        {
+            if (visitor != null && (visitor.Clearing < 0 || Bond(visitor) != FriendAt)) return false;
+            if (visitor == DesktopFriend) return true;
+            var updated = data.Copy();
+            updated.DesktopFriend = visitor == null ? null : visitor.Key;
+            Commit(updated);
+            return true;
         }
 
         internal bool ShowPokemonNames { get { return data.ShowPokemonNames; } }
@@ -240,7 +286,7 @@ namespace ShinxWidget
             var updated = data.Copy();
             updated.Pouch[berry] = Count(berry) - 1;
             int previous = Bond(visitor);
-            updated.Friendship[visitor.Id] = Math.Min(FriendAt, previous + (visitor.Favorite == berry ? 2 : 1));
+            updated.Friendship[visitor.Key] = Math.Min(FriendAt, previous + (visitor.Favorite == berry ? 2 : 1));
             Commit(updated);
             return previous < FriendAt && Bond(visitor) == FriendAt;
         }

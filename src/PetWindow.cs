@@ -157,7 +157,7 @@ namespace ShinxWidget
         private IntPtr handle;
         private Point dragOrigin, dragCenter;
         private bool pressed, dragged;
-        private int direction, idleDirection = 7;
+        private int direction;
         private double poseSince, petSince = -10, rippleSince = -10, celebrationSince = -10;
         private double berrySince = -10;
         private BitmapSource snack;
@@ -276,7 +276,6 @@ namespace ShinxWidget
             if (travel.LengthSquared < 4) return;
             int sector = (int)Math.Round(Math.Atan2(travel.X, travel.Y) * 4 / Math.PI);
             direction = (sector + 8) % 8;
-            if (Math.Abs(travel.X) > 2) idleDirection = travel.X < 0 ? 7 : 1;
         }
 
         internal void SetPose(PetPose next)
@@ -353,7 +352,7 @@ namespace ShinxWidget
             }
             else
             {
-                int facing = pose == PetPose.Idle ? idleDirection : direction;
+                int facing = pose == PetPose.Idle ? 0 : direction;
                 frame = animation.At(facing, age, pose == PetPose.Walk || pose == PetPose.Sleep ||
                     pose == PetPose.Eat || pose == PetPose.Play);
             }

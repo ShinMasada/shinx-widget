@@ -94,6 +94,7 @@ namespace ShinxWidget
         private readonly List<Friendship> friendships = new List<Friendship>();
         private readonly List<Button> clearingButtons = new List<Button>();
         private Visitor selected = WorldCatalog.Lead;
+        private Visitor desktopFriend;
         private int clearing;
         private bool dexOpen, rebuildingPouch;
         private string berry = "oran";
@@ -109,6 +110,7 @@ namespace ShinxWidget
         {
             this.state = state;
             this.focus = focus;
+            desktopFriend = state.DesktopFriend;
             using (var source = Assembly.GetExecutingAssembly().GetManifestResourceStream("ShinxWidget.World.xaml"))
                 window = (Window)XamlReader.Load(source);
             map = Part<Canvas>("Meadow");
@@ -136,6 +138,8 @@ namespace ShinxWidget
             Part<Button>("Explore").Click += delegate { ShowDex(false); };
             Part<Button>("Dex").Click += delegate { ShowDex(true); };
             Part<Button>("Gift").Click += delegate { Gift(); };
+            Part<Button>("BringFriend").Click += delegate { ChangeDesktopFriend(selected); };
+            Part<Button>("ReturnFriend").Click += delegate { ChangeDesktopFriend(null); };
             Part<Button>("Greet").Click += delegate
             {
                 var actor = actors.First(item => item.Visitor == selected);
@@ -224,7 +228,8 @@ namespace ShinxWidget
             for (int i = 0; i < Bushes.Length; i++) AddBush(i);
             lead = AddActor(WorldCatalog.Lead, new Point(473, 273));
             int slot = 0;
-            foreach (var visitor in WorldCatalog.Encounter(clearing, Sites.Length, random, IsFriend, invited))
+            foreach (var visitor in WorldCatalog.Encounter(clearing, Sites.Length, random, IsFriend, invited,
+                focus.Settings.ShinyEncounters, desktopFriend))
                 AddActor(visitor, Sites[slot++]);
             Select(WorldCatalog.Lead);
             Status("Click a Pokémon to meet it. Click a berry bush to send Shinx over.");
@@ -284,6 +289,11 @@ namespace ShinxWidget
                 Visibility = Visibility.Hidden, IsHitTestVisible = false, Child = activityText };
             shape.Children.Add(heart);
             shape.Children.Add(activity);
+            if (visitor.IsShiny)
+                shape.Children.Add(new Border { CornerRadius = new CornerRadius(5), Padding = new Thickness(4, 0, 4, 1),
+                    Background = Color("#E8473C5B"), HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 0, 1, 0), IsHitTestVisible = false,
+                    Child = new TextBlock { Text = "✦", FontSize = 11, Foreground = Ink("Gold") } });
             var tile = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
             tile.Children.Add(shape);
             var label = new Border { CornerRadius = new CornerRadius(4), Padding = new Thickness(5, 0, 5, 1),
@@ -291,8 +301,8 @@ namespace ShinxWidget
                 Child = new TextBlock { Text = visitor.Name, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Ink("Paper") } };
             tile.Children.Add(label);
             var button = new Button { Width = 92, Height = 76, Style = Style("MapButton"), Content = tile,
-                ToolTip = visitor.Name };
-            button.SetValue(System.Windows.Automation.AutomationProperties.NameProperty, visitor.Name);
+                ToolTip = visitor.DisplayName };
+            button.SetValue(System.Windows.Automation.AutomationProperties.NameProperty, visitor.DisplayName);
             double now = clock.Elapsed.TotalSeconds;
             var actor = new Actor { Visitor = visitor, Button = button, Image = image, Label = label, Selection = selection,
                 Lift = lift, Idle = clips[0], Walk = clips[1], Sleep = clips[2], FriendBadge = heart,
@@ -383,7 +393,7 @@ namespace ShinxWidget
             foreach (var actor in actors)
             {
                 actor.Label.Visibility = visible ? Visibility.Visible : Visibility.Hidden;
-                actor.Button.ToolTip = visible ? actor.Visitor.Name : null;
+                actor.Button.ToolTip = visible ? actor.Visitor.DisplayName : null;
             }
         }
 
@@ -393,7 +403,8 @@ namespace ShinxWidget
             bool isLead = selected == WorldCatalog.Lead;
             Part<TextBlock>("VisitorName").Text = selected.Name;
             string rarity = selected.Rarity == EncounterRarity.Common ? "Meadow visitor" : selected.Rarity + " visitor";
-            Part<TextBlock>("VisitorStatus").Text = isLead ? "Your companion" : (IsFriend(selected) ? "Friend" : rarity);
+            string form = selected.IsShiny ? "Shiny · " : "";
+            Part<TextBlock>("VisitorStatus").Text = isLead ? "Your companion" : form + (IsFriend(selected) ? "Friend" : rarity);
             Part<TextBlock>("VisitorFact").Text = isLead ? focus.CareSummary : "Favorite berry · " + WorldCatalog.BerryName(selected.Favorite);
             var pips = Part<UniformGrid>("BondPips");
             var bondText = Part<TextBlock>("BondText");
@@ -405,6 +416,62 @@ namespace ShinxWidget
                     pips.Children.Add(new Border { Margin = new Thickness(0, 0, 5, 0), CornerRadius = new CornerRadius(3),
                         Background = i < bond ? Ink("Gold") : Ink("Edge") });
             UpdateGiftButton();
+            UpdateCompanionControls();
+        }
+
+        private void UpdateCompanionControls()
+        {
+            var bring = Part<Button>("BringFriend");
+            bool canBring = IsFriend(selected) && selected != desktopFriend;
+            bring.Visibility = canBring ? Visibility.Visible : Visibility.Collapsed;
+            bring.IsEnabled = canBring && !flights.Any(flight => flight.Target != null && flight.Target.Visitor == selected && flight.NewFriend) &&
+                !friendships.Any(friendship => friendship.Friend.Visitor == selected);
+            Part<Button>("ReturnFriend").Visibility = desktopFriend == null ? Visibility.Collapsed : Visibility.Visible;
+            Part<TextBlock>("DesktopFriendName").Text = desktopFriend == null ? "" : desktopFriend.DisplayName + " on desktop";
+        }
+
+        private void ChangeDesktopFriend(Visitor visitor)
+        {
+            try
+            {
+                if (visitor != null && !Part<Button>("BringFriend").IsEnabled) return;
+                state.SetDesktopFriend(visitor);
+            }
+            catch (IOException) { Status("Couldn’t save your desktop friend."); }
+            catch (UnauthorizedAccessException) { Status("Couldn’t save your desktop friend."); }
+        }
+
+        private void SyncDesktopFriend()
+        {
+            var current = state.DesktopFriend;
+            if (current == desktopFriend) return;
+            var returned = desktopFriend;
+            desktopFriend = current;
+            if (current != null)
+            {
+                var leaving = actors.FirstOrDefault(actor => actor.Visitor.Id == current.Id);
+                if (leaving != null)
+                {
+                    Wake(leaving);
+                    foreach (var flight in flights.Where(flight => flight.Target == leaving).ToArray())
+                    {
+                        map.Children.Remove(flight.Image);
+                        flights.Remove(flight);
+                    }
+                    map.Children.Remove(leaving.Button);
+                    actors.Remove(leaving);
+                    if (selected == leaving.Visitor) Select(WorldCatalog.Lead);
+                }
+            }
+            if (returned != null && returned.Clearing == clearing && (current == null || returned.Id != current.Id) &&
+                !actors.Any(actor => actor.Visitor.Id == returned.Id))
+            {
+                var possible = Sites.Concat(new[] { new Point(490, 224), new Point(718, 267) });
+                var spot = possible.OrderByDescending(point => actors.Min(actor => (actor.Position - point).LengthSquared)).First();
+                AddActor(returned, spot);
+            }
+            Status(current != null ? current.DisplayName + " joined Shinx on your desktop." :
+                returned.DisplayName + " went back to " + WorldCatalog.Clearings[returned.Clearing] + ".");
         }
 
         private void UpdateGiftButton()
@@ -435,12 +502,13 @@ namespace ShinxWidget
                 else
                 {
                     befriended = state.Gift(visitor, fruit);
-                    Status(befriended ? visitor.Name + " is your friend and joined your Pokédex!" :
-                        visitor.Name + (fruit == visitor.Favorite ? " loved the " : " enjoyed the ") + WorldCatalog.BerryName(fruit) + " Berry.");
+                    Status(befriended ? visitor.DisplayName + " is your friend and joined your Pokédex!" :
+                        visitor.DisplayName + (fruit == visitor.Favorite ? " loved the " : " enjoyed the ") + WorldCatalog.BerryName(fruit) + " Berry.");
                 }
                 UpdateVisitor();
                 StartFlight(fruit, new Point(MeadowArtwork.Width * 0.60, MeadowArtwork.Height - 6),
                     new Vector(), actors.First(actor => actor.Visitor == visitor), clock.Elapsed.TotalSeconds, 0.64, befriended);
+                UpdateCompanionControls();
             }
             catch (IOException) { Status("Couldn’t save the berry gift."); }
             catch (UnauthorizedAccessException) { Status("Couldn’t save the berry gift."); }
@@ -490,6 +558,7 @@ namespace ShinxWidget
 
         private void Refresh()
         {
+            SyncDesktopFriend();
             rebuildingPouch = true;
             var items = WorldCatalog.Berries.Select(item => new PouchItem { Id = item.Id,
                 Label = item.Name, Quantity = "×" + state.Count(item.Id), Picture = WorldArtwork.Berry(item.Id) }).ToArray();
@@ -527,14 +596,16 @@ namespace ShinxWidget
             entries.Children.Clear();
             foreach (var visitor in new[] { WorldCatalog.Lead }.Concat(WorldCatalog.Visitors))
             {
-                var entry = visitor;
-                bool known = visitor == WorldCatalog.Lead || state.Bond(visitor) == WorldState.FriendAt;
-                var card = new StackPanel { Width = 106, Height = 95 };
+                bool companion = visitor == WorldCatalog.Lead;
+                bool standard = companion || IsFriend(visitor);
+                bool shiny = !companion && IsFriend(visitor.ShinyForm);
+                bool known = standard || shiny;
+                var card = new StackPanel { Width = 118, Height = 127 };
                 var picture = new Border { Width = 54, Height = 49, CornerRadius = new CornerRadius(9),
                     Background = known ? Color("#2E5044") : Color("#273937"), Margin = new Thickness(0, 0, 0, 5) };
                 if (known)
                 {
-                    var sprite = new Image { Source = WorldArtwork.Portrait(visitor), Width = 39, Height = 35 };
+                    var sprite = new Image { Source = WorldArtwork.Portrait(standard ? visitor : visitor.ShinyForm), Width = 39, Height = 35 };
                     RenderOptions.SetBitmapScalingMode(sprite, BitmapScalingMode.NearestNeighbor);
                     picture.Child = sprite;
                 }
@@ -543,26 +614,31 @@ namespace ShinxWidget
                         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
                 card.Children.Add(picture);
                 card.Children.Add(DexText(known ? visitor.Name : "???", Ink("Paper"), 13));
-                card.Children.Add(DexText(visitor == WorldCatalog.Lead ? "Companion" :
+                card.Children.Add(DexText(companion ? "Companion" :
                     WorldCatalog.Clearings[visitor.Clearing], Ink("Muted"), 10));
-                if (known)
-                {
-                    var button = new Button { Content = card, Style = Style("GameButton"), Margin = new Thickness(0, 0, 8, 9),
-                        Padding = new Thickness(7, 7, 7, 3) };
-                    button.Click += delegate
-                    {
-                        ShowDex(false);
-                        if (entry.Clearing >= 0 && (entry.Clearing != clearing || !actors.Any(actor => actor.Visitor == entry)))
-                            Enter(entry.Clearing, entry);
-                        Select(entry);
-                    };
-                    entries.Children.Add(button);
-                }
-                else
-                    entries.Children.Add(new Border { Background = Color("#213330"), BorderBrush = Ink("Edge"),
-                        BorderThickness = new Thickness(1), Padding = new Thickness(7, 7, 7, 3),
-                        CornerRadius = new CornerRadius(7), Margin = new Thickness(0, 0, 8, 9), Child = card });
+                if (standard) card.Children.Add(DexVisit(visitor, companion ? "Visit Shinx" : "Standard friend"));
+                if (shiny) card.Children.Add(DexVisit(visitor.ShinyForm, "✦ Shiny friend"));
+                entries.Children.Add(new Border { Background = known ? Color("#294439") : Color("#213330"), BorderBrush = Ink("Edge"),
+                    BorderThickness = new Thickness(1), Padding = new Thickness(7, 7, 7, 3),
+                    CornerRadius = new CornerRadius(7), Margin = new Thickness(0, 0, 8, 9), Child = card });
             }
+        }
+
+        private Button DexVisit(Visitor entry, string caption)
+        {
+            bool onDesktop = desktopFriend != null && desktopFriend.Id == entry.Id;
+            var button = new Button { Content = entry == desktopFriend ? caption + " · on PC" : caption,
+                Style = Style("GameButton"), Padding = new Thickness(3, 1, 3, 1), FontSize = 10,
+                Margin = new Thickness(0, 2, 0, 0), IsEnabled = !onDesktop,
+                ToolTip = onDesktop ? "Return " + desktopFriend.DisplayName + " to World to visit this entry." : "Visit " + entry.DisplayName };
+            button.Click += delegate
+            {
+                ShowDex(false);
+                if (entry.Clearing >= 0 && (entry.Clearing != clearing || !actors.Any(actor => actor.Visitor == entry)))
+                    Enter(entry.Clearing, entry);
+                Select(entry);
+            };
+            return button;
         }
 
         private static TextBlock DexText(string text, Brush foreground, double size)
@@ -605,7 +681,7 @@ namespace ShinxWidget
                     if (flight.Target != null) React(flight.Target, now, flight.NewFriend ? 2.3 : 1.55);
                     if (flight.NewFriend)
                     {
-                        var effect = new WorldFriendCelebration(flight.Target.Visitor.Name);
+                        var effect = new WorldFriendCelebration(flight.Target.Visitor.DisplayName);
                         Panel.SetZIndex(effect, 1100);
                         map.Children.Add(effect);
                         friendships.Add(new Friendship { Effect = effect, Friend = flight.Target, StartedAt = now });
@@ -642,6 +718,7 @@ namespace ShinxWidget
                 {
                     map.Children.Remove(friendship.Effect);
                     friendships.RemoveAt(i);
+                    UpdateCompanionControls();
                 }
             }
         }

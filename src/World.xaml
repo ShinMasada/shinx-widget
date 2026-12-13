@@ -126,6 +126,10 @@
             <StackPanel Orientation="Horizontal">
                 <Button x:Name="Explore" Style="{StaticResource GameButton}" Content="Explore" MinWidth="80" Margin="0,0,8,0" />
                 <Button x:Name="Dex" Style="{StaticResource GameButton}" Content="Pokédex" MinWidth="90" />
+                <Button x:Name="ReturnFriend" Style="{StaticResource GameButton}" Content="Return friend to World"
+                        Margin="12,0,0,0" Visibility="Collapsed" />
+                <TextBlock x:Name="DesktopFriendName" Style="{StaticResource Hint}" Margin="8,0,0,0"
+                           VerticalAlignment="Center" />
             </StackPanel>
         </DockPanel>
         <Grid Grid.Row="2">
@@ -195,6 +199,8 @@
                             <Button x:Name="Gift" Style="{StaticResource GameButton}" Content="Offer berry" Margin="0,0,0,6"
                                     Background="{StaticResource Gold}" BorderBrush="#FFE09B" Foreground="#2A291D" />
                             <Button x:Name="Greet" Style="{StaticResource GameButton}" Content="Say hello" />
+                            <Button x:Name="BringFriend" Style="{StaticResource GameButton}" Content="Bring to desktop"
+                                    Margin="0,6,0,0" Visibility="Collapsed" />
                         </StackPanel>
                     </Grid>
                 </Border>

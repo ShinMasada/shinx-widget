@@ -89,14 +89,14 @@ namespace ShinxWidget
         internal static WorldClip[] Clips(Visitor visitor)
         {
             WorldClip[] clips;
-            if (visitors.TryGetValue(visitor.Id, out clips)) return clips;
-            string prefix = visitor == WorldCatalog.Lead ? "" : "World." + visitor.Id + ".";
+            if (visitors.TryGetValue(visitor.Key, out clips)) return clips;
+            string prefix = visitor == WorldCatalog.Lead ? "" : "World." + visitor.Id + (visitor.IsShiny ? ".shiny." : ".");
             XElement data;
             using (var file = SpriteClip.OpenAsset(prefix + "AnimData.xml"))
                 data = XDocument.Load(file).Root.Element("Anims");
             clips = new[] { new WorldClip(prefix, data, "Idle"), new WorldClip(prefix, data, "Walk"),
                 new WorldClip(prefix, data, "Sleep") };
-            visitors.Add(visitor.Id, clips);
+            visitors.Add(visitor.Key, clips);
             return clips;
         }
     }
