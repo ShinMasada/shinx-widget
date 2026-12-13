@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Shinx Widget",
+  "version": "0.1.0",
+  "description": "Lets the Shinx desktop pet close the active distracting tab during a focus session.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArTMllkiwTw87KOuKJN/zgTQ++jQpaxRIk5Pib5f1WolOLRuK8TMSu26oAvHoxIagoeb2j/MZwxumVYjHwyZXuoTRmbuHJISRhu0jAf+pTQxYe6p47SY1hPDww50/3cCHFRKJXmxl68SIt9d4tUCHQhfeVG4A5bXCUCGsQ6Jo/Gc5rgV5GT5FuHRsC6CQDvpQbfrcx0BttTNRo9wH3EMsjz+0nurxx+rGartfulWyVkFPB6N4hI5otpVz5tN5N5u1RKmUeVYZT3tw9l+DYwJ9+i3FFChytcs74oldlgo9WVTy3Mjv0fjI1uJjdNhqd90KWCeQocJuadPCUW591J9qwwIDAQAB",
+  "minimum_chrome_version": "120",
+  "permissions": ["alarms", "nativeMessaging", "tabs"],
+  "background": { "service_worker": "worker.js" },
+  "action": { "default_title": "Reconnect Shinx Widget" }
+}

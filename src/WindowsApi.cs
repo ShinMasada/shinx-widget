@@ -1,0 +1,195 @@
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Windows;
+
+namespace ShinxWidget
+{
+    internal struct NativeWindow
+    {
+        internal IntPtr Handle;
+        internal uint ProcessId;
+        internal uint ThreadId;
+
+        internal bool IsSame(NativeWindow other)
+        {
+            return Handle != IntPtr.Zero && Handle == other.Handle &&
+                ProcessId == other.ProcessId && ThreadId == other.ThreadId;
+        }
+    }
+
+    internal static class WindowsApi
+    {
+        private const uint WmClose = 0x0010;
+        private const uint WmGetTitleBarInfoEx = 0x033F;
+        private const int MonitorDefaultToNearest = 2;
+        private const int GwlExStyle = -20;
+        private const int WsExNoActivate = 0x08000000;
+        private const int WsExToolWindow = 0x00000080;
+        internal const int WmMouseActivate = 0x0021;
+        internal const int MaNoActivate = 3;
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct Rectangle
+        {
+            internal int Left, Top, Right, Bottom;
+            internal int Width { get { return Right - Left; } }
+            internal int Height { get { return Bottom - Top; } }
+            internal Point Center { get { return new Point(Left + Width / 2.0, Top + Height / 2.0); } }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TitleBarInfo
+        {
+            internal uint Size;
+            internal Rectangle Title;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 6)]
+            internal uint[] States;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 6)]
+            internal Rectangle[] Rectangles;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MonitorInfo
+        {
+            internal int Size;
+            internal Rectangle Monitor, Work;
+            internal uint Flags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct CursorPoint
+        {
+            internal int X, Y;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+        [DllImport("user32.dll")]
+        internal static extern bool GetWindowRect(IntPtr window, out Rectangle rectangle);
+        [DllImport("user32.dll")]
+        private static extern bool GetCursorPos(out CursorPoint point);
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromPoint(CursorPoint point, int flags);
+        [DllImport("user32.dll")]
+        private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam,
+            ref TitleBarInfo data, uint flags, uint timeout, out IntPtr result);
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+        private static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+        private static extern IntPtr SetWindowLongPtr(IntPtr window, int index, IntPtr value);
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr window);
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmGetWindowAttribute(IntPtr window, uint attribute, out Rectangle rectangle, int size);
+        [DllImport("user32.dll")]
+        internal static extern bool DestroyIcon(IntPtr icon);
+
+        internal static NativeWindow Foreground()
+        {
+            IntPtr handle = GetForegroundWindow();
+            if (handle == IntPtr.Zero) return new NativeWindow();
+            uint pid;
+            uint thread = GetWindowThreadProcessId(handle, out pid);
+            return new NativeWindow { Handle = handle, ProcessId = pid, ThreadId = thread };
+        }
+
+        internal static string ProcessName(uint id)
+        {
+            try
+            {
+                using (var process = Process.GetProcessById((int)id))
+                    return process.ProcessName;
+            }
+            catch (ArgumentException) { return String.Empty; }
+            catch (InvalidOperationException) { return String.Empty; }
+            catch (System.ComponentModel.Win32Exception) { return String.Empty; }
+        }
+
+        internal static bool TryClose(NativeWindow window)
+        {
+            return window.IsSame(Foreground()) && IsWindowVisible(window.Handle) && !IsIconic(window.Handle) &&
+                PostMessage(window.Handle, WmClose, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        internal static IntPtr RootOwner(IntPtr window)
+        {
+            const uint rootOwner = 3;
+            return GetAncestor(window, rootOwner);
+        }
+
+        internal static bool TryBounds(IntPtr window, out Rectangle rect)
+        {
+            if (!IsWindowVisible(window) || IsIconic(window))
+            {
+                rect = new Rectangle();
+                return false;
+            }
+            return (DwmGetWindowAttribute(window, 9, out rect, Marshal.SizeOf(typeof(Rectangle))) == 0 ||
+                GetWindowRect(window, out rect)) && rect.Width > 0 && rect.Height > 0;
+        }
+
+        internal static Point ClosePoint(IntPtr window, Rectangle bounds)
+        {
+            var info = new TitleBarInfo { Size = (uint)Marshal.SizeOf(typeof(TitleBarInfo)), States = new uint[6], Rectangles = new Rectangle[6] };
+            IntPtr result;
+            // Limit the time spent waiting for a title bar in another application's UI thread.
+            if (SendMessageTimeout(window, WmGetTitleBarInfoEx, IntPtr.Zero, ref info, 2, 45, out result) != IntPtr.Zero)
+            {
+                var close = info.Rectangles[5];
+                if ((info.States[5] & 0x18001) == 0 && close.Width > 0 && close.Height > 0)
+                    return close.Center;
+            }
+            double scale = DpiScale(window);
+            return new Point(bounds.Right - Math.Min(23 * scale, bounds.Width / 2.0),
+                bounds.Top + Math.Min(17 * scale, bounds.Height / 2.0));
+        }
+
+        internal static double DpiScale(IntPtr window)
+        {
+            uint dpi = GetDpiForWindow(window);
+            return dpi == 0 ? 1 : dpi / 96.0;
+        }
+
+        internal static Point Cursor()
+        {
+            CursorPoint point;
+            GetCursorPos(out point);
+            return new Point(point.X, point.Y);
+        }
+
+        internal static Rectangle WorkArea(Point point)
+        {
+            var monitor = MonitorFromPoint(new CursorPoint { X = (int)point.X, Y = (int)point.Y }, MonitorDefaultToNearest);
+            var info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
+            GetMonitorInfo(monitor, ref info);
+            return info.Work;
+        }
+
+        internal static void ConfigureOverlay(IntPtr window)
+        {
+            long oldStyle = GetWindowLongPtr(window, GwlExStyle).ToInt64();
+            SetWindowLongPtr(window, GwlExStyle, new IntPtr(oldStyle | WsExNoActivate | WsExToolWindow));
+        }
+
+        internal static void MoveOverlay(IntPtr window, int x, int y)
+        {
+            const uint noSizeNoZOrderNoActivate = 0x0001 | 0x0004 | 0x0010 | 0x0200;
+            SetWindowPos(window, IntPtr.Zero, x, y, 0, 0, noSizeNoZOrderNoActivate);
+        }
+    }
+}

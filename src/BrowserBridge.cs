@@ -1,0 +1,228 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Pipes;
+using System.Linq;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+
+namespace ShinxWidget
+{
+    internal sealed class BrowserTab
+    {
+        internal string Browser, Host, Token;
+        internal int TabId, WindowId;
+        internal NativeWindow Foreground;
+        internal NamedPipeServerStream Pipe;
+
+        internal bool IsSame(BrowserTab other)
+        {
+            return other != null && Pipe == other.Pipe && Token == other.Token &&
+                TabId == other.TabId && WindowId == other.WindowId;
+        }
+    }
+
+    internal sealed class BrowserBridge : IDisposable
+    {
+        internal const string Origin = "chrome-extension://hdpimkpaokigjenhepcnhacofoaphfab/";
+        internal static readonly string PipeName = "ShinxWidget.Focus." +
+            WindowsIdentity.GetCurrent().User.Value + "." + Process.GetCurrentProcess().SessionId;
+        private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
+        private readonly ConcurrentDictionary<NamedPipeServerStream, BrowserTab> tabs =
+            new ConcurrentDictionary<NamedPipeServerStream, BrowserTab>();
+        private readonly object listenerLock = new object();
+        private NamedPipeServerStream listener;
+        private volatile bool disposed;
+
+        internal BrowserBridge()
+        {
+            Task.Run((Action)Listen);
+        }
+
+        internal BrowserTab ActiveTab(string browser, NativeWindow foreground)
+        {
+            var matches = tabs.Values.Where(tab => tab.Browser == browser && tab.Foreground.IsSame(foreground)).Take(2).ToArray();
+            return matches.Length == 1 ? matches[0] : null;
+        }
+
+        internal void RequestClose(BrowserTab tab)
+        {
+            var deadline = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 500;
+            Task.Run(delegate
+            {
+                BrowserTab current;
+                if (!tabs.TryGetValue(tab.Pipe, out current) || !tab.IsSame(current) ||
+                    !tab.Foreground.IsSame(WindowsApi.Foreground())) return;
+                var message = new JavaScriptSerializer().Serialize(new
+                {
+                    type = "close",
+                    token = tab.Token,
+                    tabId = tab.TabId,
+                    windowId = tab.WindowId,
+                    deadline = deadline
+                });
+                try { WriteFrame(tab.Pipe, Utf8.GetBytes(message)); }
+                catch (IOException) { }
+                catch (ObjectDisposedException) { }
+                catch (InvalidOperationException) { }
+            });
+        }
+
+        private void Listen()
+        {
+            var user = WindowsIdentity.GetCurrent().User;
+            var security = new PipeSecurity();
+            security.SetAccessRuleProtection(true, false);
+            security.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.FullControl, AccessControlType.Allow));
+            while (!disposed)
+            {
+                NamedPipeServerStream next = null;
+                try
+                {
+                    lock (listenerLock)
+                    {
+                        if (disposed) return;
+                        next = new NamedPipeServerStream(PipeName, PipeDirection.InOut, 16,
+                            PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 4096, security);
+                        listener = next;
+                    }
+                    next.WaitForConnection();
+                    var connected = next;
+                    next = null;
+                    Task.Run(() => ReadBrowser(connected));
+                }
+                catch (IOException)
+                {
+                    if (!disposed) System.Threading.Thread.Sleep(250);
+                }
+                catch (ObjectDisposedException) { return; }
+                finally { if (next != null) next.Dispose(); }
+            }
+        }
+
+        private void ReadBrowser(NamedPipeServerStream stream)
+        {
+            var json = new JavaScriptSerializer { MaxJsonLength = 16384, RecursionLimit = 12 };
+            try
+            {
+                byte[] message;
+                while (!disposed && (message = ReadFrame(stream)) != null)
+                {
+                    var data = json.DeserializeObject(Utf8.GetString(message)) as Dictionary<string, object>;
+                    BrowserTab candidate = data != null ? ReadTab(data, stream) : null;
+                    if (candidate != null)
+                        tabs[stream] = candidate;
+                    else
+                    {
+                        BrowserTab removed;
+                        tabs.TryRemove(stream, out removed);
+                    }
+                }
+            }
+            catch (IOException) { }
+            catch (InvalidDataException) { }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            finally
+            {
+                BrowserTab removed;
+                tabs.TryRemove(stream, out removed);
+                stream.Dispose();
+            }
+        }
+
+        private static BrowserTab ReadTab(Dictionary<string, object> data, NamedPipeServerStream stream)
+        {
+            object type, browser, host, token, tabId, windowId;
+            if (!data.TryGetValue("type", out type) || !Equals(type, "active") ||
+                !data.TryGetValue("browser", out browser) || (!Equals(browser, "chrome") && !Equals(browser, "msedge")) ||
+                !data.TryGetValue("host", out host) || !data.TryGetValue("token", out token) ||
+                !(token is string) || ((string)token).Length > 64 ||
+                !data.TryGetValue("tabId", out tabId) || !(tabId is int) || (int)tabId < 0 ||
+                !data.TryGetValue("windowId", out windowId) || !(windowId is int) || (int)windowId < 0)
+                return null;
+            var domain = FocusSettings.NormalizeHost(host as string);
+            var foreground = WindowsApi.Foreground();
+            if (domain == null || WindowsApi.ProcessName(foreground.ProcessId) != (string)browser) return null;
+            return new BrowserTab
+            {
+                Browser = (string)browser, Host = domain, Token = (string)token, TabId = (int)tabId,
+                WindowId = (int)windowId, Foreground = foreground, Pipe = stream
+            };
+        }
+
+        internal static void RunNativeHost()
+        {
+            try
+            {
+                using (var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous))
+                {
+                    pipe.Connect(650);
+                    var input = Console.OpenStandardInput();
+                    var output = Console.OpenStandardOutput();
+                    var upload = Task.Run(() => CopyFrames(input, pipe));
+                    var download = Task.Run(() => CopyFrames(pipe, output));
+                    Task.WaitAny(upload, download);
+                }
+            }
+            catch (TimeoutException) { }
+            catch (IOException) { }
+        }
+
+        private static void CopyFrames(Stream source, Stream destination)
+        {
+            byte[] message;
+            while ((message = ReadFrame(source)) != null)
+                WriteFrame(destination, message);
+        }
+
+        private static byte[] ReadFrame(Stream source)
+        {
+            var header = new byte[4];
+            if (!ReadFull(source, header)) return null;
+            int length = BitConverter.ToInt32(header, 0);
+            if (length < 1 || length > 16384) throw new InvalidDataException("Invalid native message length.");
+            var message = new byte[length];
+            return ReadFull(source, message) ? message : null;
+        }
+
+        private static bool ReadFull(Stream source, byte[] buffer)
+        {
+            int offset = 0;
+            while (offset < buffer.Length)
+            {
+                int bytes = source.Read(buffer, offset, buffer.Length - offset);
+                if (bytes == 0) return false;
+                offset += bytes;
+            }
+            return true;
+        }
+
+        private static void WriteFrame(Stream destination, byte[] message)
+        {
+            var bytes = new byte[message.Length + 4];
+            Buffer.BlockCopy(BitConverter.GetBytes(message.Length), 0, bytes, 0, 4);
+            Buffer.BlockCopy(message, 0, bytes, 4, message.Length);
+            lock (destination)
+            {
+                destination.Write(bytes, 0, bytes.Length);
+                destination.Flush();
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (listenerLock)
+            {
+                disposed = true;
+                if (listener != null) listener.Dispose();
+            }
+            foreach (var stream in tabs.Keys) stream.Dispose();
+        }
+    }
+}
