@@ -187,6 +187,7 @@
                             <TextBlock x:Name="CodexState" Style="{StaticResource Section}" />
                             <TextBlock x:Name="ProgressState" Style="{StaticResource Hint}" />
                             <TextBlock x:Name="WeeklyState" Style="{StaticResource Hint}" Foreground="#FFE08B" Margin="0,0,0,5" />
+                            <TextBlock x:Name="WeeklyDetail" Style="{StaticResource Hint}" Margin="0,0,0,7" />
                             <TextBlock Style="{StaticResource Hint}" Text="Shinx reacts to activity from local Codex sessions in VS Code." Margin="0,0,0,12" />
                             <WrapPanel>
                                 <Button x:Name="ConnectCodex" Content="Install Codex hooks" Background="#FFE08B" Foreground="#211A0A" BorderBrush="#FFE08B" />

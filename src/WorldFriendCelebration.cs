@@ -40,7 +40,7 @@ namespace ShinxWidget
                 FontWeight = FontWeights.SemiBold, TextAlignment = TextAlignment.Center };
         }
 
-        internal void Update(Point position, double age)
+        internal void Update(Point position, double age, double spriteHeight)
         {
             feet = position;
             elapsed = age;
@@ -48,7 +48,7 @@ namespace ShinxWidget
             double exit = Math.Min(1, (Duration - age) / 0.40);
             banner.Opacity = enter * exit;
             SetLeft(banner, Math.Max(10, Math.Min(Width - banner.Width - 10, feet.X - banner.Width / 2)));
-            SetTop(banner, Math.Max(7, feet.Y - 120) + (1 - enter) * 10 - (1 - exit) * 6);
+            SetTop(banner, Math.Max(7, feet.Y - Math.Max(120, spriteHeight + 63)) + (1 - enter) * 10 - (1 - exit) * 6);
             InvalidateVisual();
         }
 

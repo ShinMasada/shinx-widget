@@ -12,6 +12,8 @@ namespace ShinxWidget
     {
         private readonly BitmapSource[,] frames;
         private readonly double[] ends;
+        internal int Width { get { return frames[0, 0].PixelWidth; } }
+        internal int Height { get { return frames[0, 0].PixelHeight; } }
 
         internal WorldClip(string prefix, XElement data, string name)
         {
@@ -99,12 +101,50 @@ namespace ShinxWidget
             visitors.Add(visitor.Key, clips);
             return clips;
         }
+
+        internal static double MeadowScale(Visitor visitor, WorldClip[] clips)
+        {
+            double scale = 2.1, width = 83, height = 64;
+            switch (visitor.Id)
+            {
+                case "0250": // Ho-Oh
+                    scale = 2.8; width = 151; height = 111;
+                    break;
+                case "0003": // Venusaur
+                case "0243": // Raikou
+                case "0245": // Suicune
+                case "0350": // Milotic
+                case "0405": // Luxray
+                    scale = 2.45; width = 114; height = 84;
+                    break;
+                case "0038": // Ninetales
+                case "0217": // Ursaring
+                case "0448": // Lucario
+                case "0468": // Togekiss
+                    scale = 2.3; width = 100; height = 77;
+                    break;
+                case "0010": // Caterpie
+                case "0174": // Igglybuff
+                case "0194": // Wooper
+                case "0255": // Torchic
+                case "0270": // Lotad
+                case "0285": // Shroomish
+                    scale = 1.8; width = 50; height = 46;
+                    break;
+                case "0403": // Keep Shinx in proportion with the berry bushes.
+                    scale = 1.95; width = 71; height = 51;
+                    break;
+            }
+            return Math.Min(scale, Math.Min(width / clips.Max(clip => clip.Width), height / clips.Max(clip => clip.Height)));
+        }
     }
 
     internal static class MeadowArtwork
     {
         internal const int Width = 960, Height = 384;
         internal static readonly Point Playground = new Point(748, 163);
+        internal static readonly Point TentSite = new Point(418, 174);
+        internal static readonly Point CampfireSite = new Point(488, 310);
         private static readonly Dictionary<string, Brush> brushes = new Dictionary<string, Brush>();
         private static readonly BitmapSource[] maps = new BitmapSource[3];
         private static readonly string[,] palette = {
@@ -156,8 +196,8 @@ namespace ShinxWidget
                 Tree(scene, width - 44, 50, clearing); Tree(scene, width - 22, 159, clearing);
                 for (int i = 0; i < 11; i++)
                     Stone(scene, 45 + random.Next(18), 43 + 14 * i, clearing);
-                Tent(scene, 209, 87, clearing);
-                Camp(scene, 244, 155, clearing);
+                Tent(scene, (int)TentSite.X / 2, (int)TentSite.Y / 2, clearing);
+                Camp(scene, (int)CampfireSite.X / 2, (int)CampfireSite.Y / 2, clearing);
                 Tree(scene, 293, 58, clearing);
                 Tree(scene, 412, 131, clearing);
                 PlayArea(scene, (int)Playground.X / 2, ((int)Playground.Y - 17) / 2, clearing);

@@ -220,5 +220,21 @@
         </Grid>
         <TextBlock Grid.Row="3" x:Name="WorldStatus" Style="{StaticResource Hint}" Margin="2,10,0,0"
                    AutomationProperties.LiveSetting="Polite" />
+        <Grid Grid.RowSpan="4" x:Name="RerollWarning" Visibility="Collapsed" Background="#C611201D"
+              KeyboardNavigation.TabNavigation="Cycle">
+            <Border Width="418" Padding="21" Background="#203830" BorderBrush="{StaticResource Gold}" BorderThickness="1"
+                    CornerRadius="13" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <StackPanel>
+                    <TextBlock Text="✦  A shiny visitor is here" FontSize="21" FontWeight="Bold" Foreground="{StaticResource Gold}" />
+                    <TextBlock x:Name="RerollMessage" Style="{StaticResource Hint}" Margin="0,9,0,17"
+                               AutomationProperties.LiveSetting="Assertive" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button x:Name="ConfirmReroll" Style="{StaticResource GameButton}" Content="Get new visitors anyway" />
+                        <Button x:Name="KeepVisitors" Style="{StaticResource GameButton}" Content="Keep these visitors"
+                                Margin="8,0,0,0" Background="{StaticResource Gold}" Foreground="#242C23" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
     </Grid>
 </Window>

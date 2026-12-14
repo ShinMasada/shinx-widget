@@ -58,7 +58,7 @@ namespace ShinxWidget
         private Point? strollAnchor;
         private double nextRoutine = 3.8, wakeUntil, celebrateUntil, previewSince = -20;
         private bool previewCelebrated, manualStroll;
-        private string reportedPose, reportedCodex, reportedUsage, reportedProgress, reportedCare, reportedFeedback;
+        private string reportedPose, reportedCodex, reportedUsage, reportedUsageDetail, reportedProgress, reportedCare, reportedFeedback;
         private bool reportedConnection;
         private NativeWindow previousForeground;
         private string processName = String.Empty;
@@ -70,6 +70,7 @@ namespace ShinxWidget
         internal string CodexStatus { get; private set; }
         internal string ProgressStatus { get; private set; }
         internal string WeeklyStatus { get; private set; }
+        internal string WeeklyDetail { get { return usage.Detail; } }
         internal string CareSummary { get { return care.Summary; } }
         internal string CareFeedback { get { return careFeedback; } }
         internal string PetState
@@ -466,12 +467,14 @@ namespace ShinxWidget
             string pose = PetState;
             string stats = CareSummary;
             if (reportedPose != pose || reportedCodex != CodexStatus || reportedConnection != CodexConnected ||
-                reportedUsage != WeeklyStatus || reportedProgress != ProgressStatus || reportedCare != stats || reportedFeedback != careFeedback)
+                reportedUsage != WeeklyStatus || reportedUsageDetail != WeeklyDetail || reportedProgress != ProgressStatus ||
+                reportedCare != stats || reportedFeedback != careFeedback)
             {
                 reportedPose = pose;
                 reportedCodex = CodexStatus;
                 reportedConnection = CodexConnected;
                 reportedUsage = WeeklyStatus;
+                reportedUsageDetail = WeeklyDetail;
                 reportedProgress = ProgressStatus;
                 reportedCare = stats;
                 reportedFeedback = careFeedback;
@@ -484,7 +487,10 @@ namespace ShinxWidget
             CodexUpdate update;
             bool replyReady = false;
             while (bridge.CodexUpdates.TryDequeue(out update))
+            {
+                usage.RecordHook(update);
                 replyReady |= codex.Receive(update, now);
+            }
 
             string live = codex.Status(now);
             CodexStatus = Settings.ShowCodex ? live : null;

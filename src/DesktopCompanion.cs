@@ -15,7 +15,7 @@ namespace ShinxWidget
         private readonly WorldClip[] clips;
         private IntPtr handle;
         private Point position;
-        private double lastUpdate;
+        private double lastUpdate, shownAt;
         private int facing, side;
         internal Visitor Visitor { get; private set; }
         internal bool Ended { get; private set; }
@@ -86,6 +86,7 @@ namespace ShinxWidget
             {
                 position = target;
                 lastUpdate = now;
+                shownAt = now;
                 Show();
             }
 
@@ -111,7 +112,7 @@ namespace ShinxWidget
                 if (bounds.Left != x || bounds.Top != y) WindowsApi.MoveOverlay(handle, x, y);
             }
             int pose = walking && !playing ? 1 : (sleeping ? 2 : 0);
-            picture.Update(clips[pose].At(facing, now * (walking ? 0.9 : 1)), playAge, Visitor.IsShiny);
+            picture.Update(clips[pose].At(facing, now * (walking ? 0.9 : 1)), playAge, Visitor.IsShiny, now - shownAt);
         }
 
         private static int Direction(Vector heading)
@@ -125,7 +126,7 @@ namespace ShinxWidget
             private static readonly Brush Rose = new SolidColorBrush(Color.FromRgb(255, 145, 164));
             private static readonly Geometry Heart = Geometry.Parse("M0,3 C0,0 4,-1 6,2 C8,-1 12,0 12,3 C12,6 8,9 6,11 C4,9 0,6 0,3 Z");
             private BitmapSource sprite;
-            private double age = -1;
+            private double age = -1, shineAge = -1;
             private bool shiny;
             private Rect hit = Rect.Empty;
 
@@ -134,12 +135,14 @@ namespace ShinxWidget
                 RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.NearestNeighbor);
             }
 
-            internal void Update(BitmapSource frame, double playAge, bool isShiny)
+            internal void Update(BitmapSource frame, double playAge, bool isShiny, double elapsed)
             {
-                if (sprite == frame && age == playAge && shiny == isShiny) return;
+                double nextShine = isShiny && ShinySparkles.InBurst(elapsed) ? elapsed : -1;
+                if (sprite == frame && age == playAge && shiny == isShiny && shineAge == nextShine) return;
                 sprite = frame;
                 age = playAge;
                 shiny = isShiny;
+                shineAge = nextShine;
                 InvalidateVisual();
             }
 
@@ -163,6 +166,7 @@ namespace ShinxWidget
                 {
                     context.DrawRectangle(Gold, null, new Rect(Math.Min(ActualWidth - 10, image.Right + 2), image.Top + 4, 7, 2));
                     context.DrawRectangle(Gold, null, new Rect(Math.Min(ActualWidth - 7, image.Right + 5), image.Top + 1, 2, 8));
+                    ShinySparkles.Draw(context, new Point(x, image.Top + height / 2), width, height, shineAge);
                 }
                 if (age < 0) return;
                 double phase = age % 1.35;

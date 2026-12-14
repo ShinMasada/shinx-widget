@@ -29,6 +29,9 @@ namespace ShinxWidget
             internal TranslateTransform Lift;
             internal WorldClip Idle, Walk, Sleep;
             internal Point Home, Position, From, Destination;
+            internal Size Body;
+            internal double Scale, AppearedAt;
+            internal ShinySparkles Shine;
             internal double ReactUntil, Departure, Arrival, NextMove, NapUntil, SocialStart, SocialUntil;
             internal bool Playing;
             internal Actor Partner;
@@ -70,14 +73,14 @@ namespace ShinxWidget
             public BitmapSource Picture { get; set; }
         }
 
-        private static readonly Point[] Sites = {
-            new Point(184, 161), new Point(335, 117), new Point(642, 126),
-            new Point(796, 208), new Point(642, 294), new Point(310, 306)
-        };
+        private const int VisitorSlots = 6;
         private static readonly Point[] Bushes = {
             new Point(135, 263), new Point(496, 141), new Point(816, 309)
         };
         private static readonly Point Playground = MeadowArtwork.Playground;
+        private static readonly Point[] Props = Bushes.Concat(new[] {
+            Playground, MeadowArtwork.TentSite, MeadowArtwork.CampfireSite
+        }).ToArray();
 
         private readonly Window window;
         private readonly WorldState state;
@@ -86,6 +89,7 @@ namespace ShinxWidget
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly Canvas map;
         private readonly ListBox pouch;
+        private readonly Button reroll;
         private readonly Random random = new Random();
         private readonly WorldAtmosphere breeze = new WorldAtmosphere();
         private readonly List<Actor> actors = new List<Actor>();
@@ -156,19 +160,19 @@ namespace ShinxWidget
                 clearingButtons.Add(button);
                 buttons.Children.Add(button);
             }
-            var reroll = new Button { Content = "New visitors", Style = Style("GameButton"),
+            reroll = new Button { Content = "New visitors", Style = Style("GameButton"),
                 Margin = new Thickness(6, 0, 0, 3), Padding = new Thickness(11, 4, 11, 4),
                 ToolTip = "Look for a different group in this clearing" };
-            reroll.Click += delegate
-            {
-                if (pendingBush >= 0 || flights.Count > 0)
-                {
-                    Status("Wait for Shinx to finish with the berries.");
-                    return;
-                }
-                Enter(clearing);
-            };
+            reroll.Click += delegate { Reroll(false); };
             buttons.Children.Add(reroll);
+            Part<Button>("KeepVisitors").Click += delegate { CloseRerollWarning(); };
+            Part<Button>("ConfirmReroll").Click += delegate { Reroll(true); };
+            window.PreviewKeyDown += delegate(object sender, System.Windows.Input.KeyEventArgs e)
+            {
+                if (e.Key != System.Windows.Input.Key.Escape || Part<Grid>("RerollWarning").Visibility != Visibility.Visible) return;
+                CloseRerollWarning();
+                e.Handled = true;
+            };
 
             state.Changed += Refresh;
             timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(32) };
@@ -227,13 +231,40 @@ namespace ShinxWidget
             for (int i = 0; i < clearingButtons.Count; i++) Highlight(clearingButtons[i], i == clearing);
             for (int i = 0; i < Bushes.Length; i++) AddBush(i);
             lead = AddActor(WorldCatalog.Lead, new Point(473, 273));
-            int slot = 0;
-            foreach (var visitor in WorldCatalog.Encounter(clearing, Sites.Length, random, IsFriend, invited,
+            foreach (var visitor in WorldCatalog.Encounter(clearing, VisitorSlots, random, IsFriend, invited,
                 focus.Settings.ShinyEncounters, desktopFriend))
-                AddActor(visitor, Sites[slot++]);
+                AddActor(visitor);
             Select(WorldCatalog.Lead);
             Status("Click a Pokémon to meet it. Click a berry bush to send Shinx over.");
             Tick(this, EventArgs.Empty);
+        }
+
+        private void Reroll(bool confirmed)
+        {
+            if (pendingBush >= 0 || flights.Count > 0)
+            {
+                Status("Wait for Shinx to finish with the berries.");
+                return;
+            }
+            var shinies = actors.Where(actor => actor.Visitor.IsShiny).Select(actor => actor.Visitor.DisplayName).ToArray();
+            if (!confirmed && shinies.Length > 0)
+            {
+                string present = String.Join(", ", shinies);
+                Part<TextBlock>("RerollMessage").Text = present +
+                    (shinies.Length == 1 ? " is in this clearing. " : " are in this clearing. ") +
+                    "Refreshing may send them away.";
+                Part<Grid>("RerollWarning").Visibility = Visibility.Visible;
+                Part<Button>("KeepVisitors").Focus();
+                return;
+            }
+            if (confirmed) CloseRerollWarning();
+            Enter(clearing);
+        }
+
+        private void CloseRerollWarning()
+        {
+            Part<Grid>("RerollWarning").Visibility = Visibility.Collapsed;
+            reroll.Focus();
         }
 
         private void AddPlayground()
@@ -261,21 +292,28 @@ namespace ShinxWidget
             return visitor != WorldCatalog.Lead && state.Bond(visitor) == WorldState.FriendAt;
         }
 
-        private Actor AddActor(Visitor visitor, Point position)
+        private Actor AddActor(Visitor visitor, Point? fixedPosition = null)
         {
             var clips = WorldArtwork.Clips(visitor);
+            double scale = WorldArtwork.MeadowScale(visitor, clips);
+            var body = new Size(clips.Max(clip => clip.Width) * scale, clips.Max(clip => clip.Height) * scale);
+            var position = fixedPosition ?? ChooseSpawn(body);
             var lift = new TranslateTransform();
-            var image = new Image { Source = clips[0].At(0, 0), Width = 52, Height = 47,
+            var sprite = clips[0].At(0, 0);
+            var image = new Image { Source = sprite, Width = sprite.PixelWidth * scale, Height = sprite.PixelHeight * scale,
                 Stretch = Stretch.Uniform, VerticalAlignment = VerticalAlignment.Bottom, RenderTransform = lift,
                 Margin = new Thickness(0, 0, 0, 3) };
             RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.NearestNeighbor);
-            var shape = new Grid { Width = 84, Height = 53 };
-            shape.Children.Add(new Ellipse { Width = 31, Height = 8, Fill = Color("#62304A39"),
+            var shape = new Grid { Width = Math.Max(84, body.Width + 16), Height = Math.Max(53, body.Height + 7) };
+            double shadow = Math.Max(28, body.Width * 0.52);
+            shape.Children.Add(new Ellipse { Width = shadow, Height = 8, Fill = Color("#62304A39"),
                 VerticalAlignment = VerticalAlignment.Bottom });
-            var selection = new Ellipse { Width = 37, Height = 12, Stroke = Color("#EAF4CE79"), StrokeThickness = 1.5,
+            var selection = new Ellipse { Width = shadow + 6, Height = 12, Stroke = Color("#EAF4CE79"), StrokeThickness = 1.5,
                 VerticalAlignment = VerticalAlignment.Bottom, Visibility = Visibility.Hidden };
             shape.Children.Add(selection);
             shape.Children.Add(image);
+            var shine = visitor.IsShiny ? new ShinySparkles { IsHitTestVisible = false } : null;
+            if (shine != null) shape.Children.Add(shine);
             var heart = new Border { Width = 17, Height = 17, CornerRadius = new CornerRadius(8),
                 Background = Color("#FFF1C4"), HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 9, 8, 0),
@@ -300,13 +338,14 @@ namespace ShinxWidget
                 HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 2, 0, 0),
                 Child = new TextBlock { Text = visitor.Name, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Ink("Paper") } };
             tile.Children.Add(label);
-            var button = new Button { Width = 92, Height = 76, Style = Style("MapButton"), Content = tile,
+            var button = new Button { Width = shape.Width + 8, Height = shape.Height + 23, Style = Style("MapButton"), Content = tile,
                 ToolTip = visitor.DisplayName };
             button.SetValue(System.Windows.Automation.AutomationProperties.NameProperty, visitor.DisplayName);
             double now = clock.Elapsed.TotalSeconds;
             var actor = new Actor { Visitor = visitor, Button = button, Image = image, Label = label, Selection = selection,
                 Lift = lift, Idle = clips[0], Walk = clips[1], Sleep = clips[2], FriendBadge = heart,
                 ActivityBubble = activity, ActivityText = activityText, Home = position, Position = position, Destination = position,
+                Body = body, Scale = scale, Shine = shine, AppearedAt = now,
                 NextMove = now + 1.1 + actors.Count * 0.9 };
             if (actors.Count > 0 && (actors.Count == 2 || actors.Count == 5))
             {
@@ -314,10 +353,40 @@ namespace ShinxWidget
                 actor.NextMove = actor.NapUntil + 2;
             }
             button.Click += delegate { Select(visitor); React(actor, clock.Elapsed.TotalSeconds, 0.72); };
+            StyleNameplate(actor);
             Place(actor, position);
             actors.Add(actor);
             map.Children.Add(button);
             return actor;
+        }
+
+        private Point ChooseSpawn(Size body)
+        {
+            var preferred = new Point(168, MeadowArtwork.Height - 39);
+            double best = Double.NegativeInfinity;
+            double left = 139 + body.Width / 2, right = 913 - body.Width / 2;
+            double top = Math.Max(100, body.Height + 46), bottom = MeadowArtwork.Height - 29;
+            for (int attempt = 0; attempt < 72; attempt++)
+            {
+                var point = new Point(left + random.NextDouble() * (right - left), top + random.NextDouble() * (bottom - top));
+                var footprint = new Rect(point.X - body.Width / 2, point.Y - body.Height - 17, body.Width, body.Height + 18);
+                double distance = Props.Min(prop => footprint.IntersectsWith(new Rect(prop.X - 36, prop.Y - 36, 72, 45))
+                    ? 0 : (point - prop).Length);
+                foreach (var actor in actors)
+                {
+                    var offset = point - actor.Position;
+                    double horizontal = Math.Max(0, Math.Abs(offset.X) - (body.Width + actor.Body.Width) * 0.3);
+                    double vertical = Math.Max(0, Math.Abs(offset.Y) - Math.Max(body.Height, actor.Body.Height) * 0.45);
+                    distance = Math.Min(distance, Math.Sqrt(horizontal * horizontal + vertical * vertical));
+                }
+                if (distance >= 47) return point;
+                if (distance > best)
+                {
+                    best = distance;
+                    preferred = point;
+                }
+            }
+            return preferred;
         }
 
         private void AddBush(int index)
@@ -364,14 +433,17 @@ namespace ShinxWidget
         private void Select(Visitor visitor)
         {
             selected = visitor;
-            foreach (var actor in actors)
-            {
-                actor.Label.Background = actor.Visitor == visitor ? Color("#EC655333") : Color("#D8243D33");
-                actor.Selection.Visibility = actor.Visitor == visitor ? Visibility.Visible : Visibility.Hidden;
-            }
+            foreach (var actor in actors) StyleNameplate(actor);
             ApplyNames();
             Part<Image>("Portrait").Source = WorldArtwork.Portrait(visitor);
             UpdateVisitor();
+        }
+
+        private void StyleNameplate(Actor actor)
+        {
+            bool active = actor.Visitor == selected;
+            actor.Label.Background = active ? Color("#EC655333") : Color("#D8243D33");
+            actor.Selection.Visibility = active ? Visibility.Visible : Visibility.Hidden;
         }
 
         private void SetNames(CheckBox names)
@@ -466,9 +538,7 @@ namespace ShinxWidget
             if (returned != null && returned.Clearing == clearing && (current == null || returned.Id != current.Id) &&
                 !actors.Any(actor => actor.Visitor.Id == returned.Id))
             {
-                var possible = Sites.Concat(new[] { new Point(490, 224), new Point(718, 267) });
-                var spot = possible.OrderByDescending(point => actors.Min(actor => (actor.Position - point).LengthSquared)).First();
-                AddActor(returned, spot);
+                AddActor(returned);
             }
             Status(current != null ? current.DisplayName + " joined Shinx on your desktop." :
                 returned.DisplayName + " went back to " + WorldCatalog.Clearings[returned.Clearing] + ".");
@@ -689,7 +759,7 @@ namespace ShinxWidget
                     continue;
                 }
                 Point landing = flight.Target == null ? new Point(MeadowArtwork.Width * 0.59, MeadowArtwork.Height - 3) :
-                    flight.Target.Position + new Vector(0, -35);
+                    flight.Target.Position + new Vector(0, -Math.Max(35, flight.Target.Image.Height * 0.55 + 14));
                 Point at;
                 if (flight.Target != null)
                     at = flight.Start + (landing - flight.Start) * p + new Vector(0, -65 * Math.Sin(Math.PI * p));
@@ -713,7 +783,7 @@ namespace ShinxWidget
                 var friendship = friendships[i];
                 double age = now - friendship.StartedAt;
                 if (age < WorldFriendCelebration.Duration)
-                    friendship.Effect.Update(friendship.Friend.Position, age);
+                    friendship.Effect.Update(friendship.Friend.Position, age, friendship.Friend.Image.Height);
                 else
                 {
                     map.Children.Remove(friendship.Effect);
@@ -843,7 +913,9 @@ namespace ShinxWidget
                 double distance = 21 + random.NextDouble() * 29;
                 var point = actor.Position + new Vector(Math.Cos(angle) * distance, Math.Sin(angle) * distance * 0.68);
                 if ((point - actor.Home).Length > 67) continue;
-                if (point.X < 114 || point.X > MeadowArtwork.Width - 52 || point.Y < 84 ||
+                double margin = Math.Max(52, actor.Body.Width / 2 + 7);
+                if (point.X < Math.Max(114, margin + 49) || point.X > MeadowArtwork.Width - margin ||
+                    point.Y < Math.Max(84, actor.Body.Height + 24) ||
                     point.Y > MeadowArtwork.Height - 26) continue;
                 if (actors.Any(other => other != actor && ((other.Position - point).LengthSquared < 33 * 33 ||
                     (other.Destination - point).LengthSquared < 34 * 34))) continue;
@@ -889,8 +961,8 @@ namespace ShinxWidget
             if (actor.Image.Source != sprite)
             {
                 actor.Image.Source = sprite;
-                actor.Image.Width = Math.Min(71, sprite.PixelWidth * 1.95);
-                actor.Image.Height = Math.Min(51, sprite.PixelHeight * 1.95);
+                actor.Image.Width = sprite.PixelWidth * actor.Scale;
+                actor.Image.Height = sprite.PixelHeight * actor.Scale;
             }
             double hop = !moving && now < actor.ReactUntil ? Math.Max(0, Math.Sin((actor.ReactUntil - now) * 14)) * 9 : 0;
             double playPhase = (now - actor.SocialStart + index * 0.21) % 1.45;
@@ -901,6 +973,8 @@ namespace ShinxWidget
             if (social) actor.ActivityText.Text = actor.Playing ? "♪" :
                 ((int)((now - actor.SocialStart) * 2 + index) % 2 == 0 ? "…" : "··");
             actor.Lift.Y = -Math.Round(hop);
+            if (actor.Shine != null)
+                actor.Shine.Update(actor.Image.Width, actor.Image.Height, actor.Lift.Y, now - actor.AppearedAt);
             Place(actor, actor.Position);
         }
 

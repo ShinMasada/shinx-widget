@@ -174,6 +174,9 @@ namespace ShinxWidget
             var weekly = Setting<TextBlock>("WeeklyState");
             weekly.Text = focus.WeeklyStatus;
             weekly.Visibility = focus.WeeklyStatus == null ? Visibility.Collapsed : Visibility.Visible;
+            var weeklyDetail = Setting<TextBlock>("WeeklyDetail");
+            weeklyDetail.Text = focus.WeeklyDetail ?? "Start a local Codex turn to check weekly usage.";
+            weeklyDetail.Visibility = focus.Settings.ShowCodex && focus.Settings.WeeklyUsage ? Visibility.Visible : Visibility.Collapsed;
             var progress = Setting<TextBlock>("ProgressState");
             progress.Text = focus.ProgressStatus;
             progress.Visibility = focus.ProgressStatus == null ? Visibility.Collapsed : Visibility.Visible;
@@ -358,6 +361,7 @@ namespace ShinxWidget
                 preferences.WeeklyUsage = weekly.IsChecked == true;
                 preferences.CodexProgress = progress.IsChecked == true;
                 SaveSettings(preferences, feedback, focus.UpdatePetSettings);
+                UpdateStatusLabels();
             };
             show.Click += change;
             celebrate.Click += change;

@@ -147,6 +147,27 @@ namespace ShinxWidget
         public string Transcript { get; set; }
         public int PlanDone { get; set; }
         public int? PlanTotal { get; set; }
+        public int? WeeklyRemaining { get; set; }
+        public long? WeeklyObservedAt { get; set; }
+        public long? WeeklyResetsAt { get; set; }
+
+        internal WeeklyLimit Weekly
+        {
+            get
+            {
+                if (!WeeklyRemaining.HasValue || WeeklyRemaining < 0 || WeeklyRemaining > 100 || !WeeklyObservedAt.HasValue)
+                    return null;
+                return new WeeklyLimit { Remaining = WeeklyRemaining.Value,
+                    ObservedAt = WeeklyObservedAt.Value, ResetsAt = WeeklyResetsAt ?? 0 };
+            }
+            set
+            {
+                if (value == null) return;
+                WeeklyRemaining = value.Remaining;
+                WeeklyObservedAt = value.ObservedAt;
+                WeeklyResetsAt = value.ResetsAt;
+            }
+        }
 
         private static string Read(Dictionary<string, object> data, string key)
         {
@@ -163,6 +184,13 @@ namespace ShinxWidget
                 Tool = Read(data, "Tool") ?? "", Phase = Read(data, "Phase")
             };
             update.Transcript = TranscriptPath(Read(data, "Transcript"));
+            object weekly;
+            if (data.TryGetValue("WeeklyRemaining", out weekly) && weekly is int)
+            {
+                update.WeeklyRemaining = (int)weekly;
+                update.WeeklyObservedAt = LongValue(data, "WeeklyObservedAt");
+                update.WeeklyResetsAt = LongValue(data, "WeeklyResetsAt");
+            }
             object total, done;
             if (data.TryGetValue("PlanTotal", out total) && total is int && (int)total >= 0 && (int)total <= 500 &&
                 data.TryGetValue("PlanDone", out done) && done is int && (int)done >= 0 && (int)done <= (int)total &&
@@ -173,6 +201,13 @@ namespace ShinxWidget
             }
             return Identifier.IsMatch(update.Session) && Identifier.IsMatch(update.Turn) &&
                 Identifier.IsMatch(update.Tool) && Phases.Contains(update.Phase) ? update : null;
+        }
+
+        private static long? LongValue(Dictionary<string, object> data, string key)
+        {
+            object number;
+            if (!data.TryGetValue(key, out number)) return null;
+            return number is long || number is int ? (long?)Convert.ToInt64(number) : null;
         }
 
         internal static CodexUpdate FromHook(Dictionary<string, object> hook)
@@ -347,7 +382,12 @@ namespace ShinxWidget
                 var json = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024, RecursionLimit = 100 };
                 var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8).ReadToEnd();
                 var update = CodexUpdate.FromHook(json.DeserializeObject(input) as Dictionary<string, object>);
-                if (update != null) BrowserBridge.SendLocal(json.Serialize(update));
+                if (update != null)
+                {
+                    if (update.Phase == "started" || update.Phase == "tool-ended" || update.Phase == "ready" || update.Phase == "ended")
+                        update.Weekly = CodexUsage.ReadHookSnapshot(update.Session, update.Transcript);
+                    BrowserBridge.SendLocal(json.Serialize(update));
+                }
             }
             catch (IOException) { }
             catch (ArgumentException) { }

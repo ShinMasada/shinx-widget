@@ -34,7 +34,7 @@ A favorite berry gives two friendship points. Other berries give one. At four po
 
 Select a befriended Pokémon and choose **Bring to desktop**. One friend can accompany Shinx at a time. Click the desktop friend or use Shinx’s **Play** button to play together. Right-click the friend or use **Return friend to World** in World to send them back.
 
-Each wild arrival has a **1 in 150** chance to be shiny. Look for the sparkle by its sprite. Shiny and standard friendships are tracked separately within the same Pokédex entry. **Settings → Shinx behavior → Allow shiny Pokémon in World** controls future wild arrivals. Shiny friends already in your Pokédex can still visit.
+Each wild arrival has a **1 in 150** chance to be shiny. Shiny Pokémon sparkle on arrival and twinkle periodically. **New visitors** asks before refreshing a clearing that has a shiny visitor. Shiny and standard friendships are tracked separately within the same Pokédex entry. **Settings → Shinx behavior → Allow shiny Pokémon in World** controls future wild arrivals. Shiny friends already in your Pokédex can still visit.
 
 ## Show Codex activity in VS Code
 
@@ -46,7 +46,7 @@ Each wild arrival has a **1 in 150** chance to be shiny. Look for the sparkle by
 
 **Show elapsed time and completed plan steps** adds a timer to the active turn. When Codex publishes a supported plan update, the widget also shows completed versus total steps. Plan counts can change as Codex revises the plan. [Codex plan events](https://learn.chatgpt.com/docs/app-server#turn-events)
 
-While a local turn is active, **Show weekly Codex usage while working** adds the remaining percentage to the bubble. Shinx checks the active session, recent sessions from the same Codex profile, and the installed Codex app server as needed. A snapshot at least five minutes old is marked **last seen**. Expired snapshots are discarded. [Codex rate limits](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt)
+While a local turn is active, **Show weekly Codex usage while working** adds the remaining percentage to the bubble. Shinx uses weekly figures from the activity hook, local Codex logs, or a separate Codex app-server process when its login is available. The **Codex activity** settings show the source or why a weekly figure could not be read. A snapshot at least five minutes old is marked **last seen** and can be shown for up to 24 hours when Codex supplied an upcoming reset time. Expired snapshots are discarded. [Codex rate limits](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt)
 
 ## Close browser tabs
 

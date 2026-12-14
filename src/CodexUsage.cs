@@ -17,17 +17,36 @@ namespace ShinxWidget
 
         internal bool IsCurrent(long now)
         {
-            return ObservedAt <= now + 60 && now - ObservedAt < 4 * 3600 && (ResetsAt == 0 || ResetsAt > now);
+            return ObservedAt > 0 && ObservedAt <= now + 60 && now - ObservedAt < (ResetsAt == 0 ? 4 : 24) * 3600 &&
+                (ResetsAt == 0 || ResetsAt > now);
         }
     }
 
     internal sealed class CodexUsage
     {
-        private Task<WeeklyLimit> serverRead, sessionRead;
+        private sealed class ServerReply
+        {
+            internal WeeklyLimit Limit;
+            internal string Error;
+        }
+
+        private Task<ServerReply> serverRead;
+        private Task<WeeklyLimit> sessionRead;
         private double nextServerRead, nextSessionRead;
         private string activeSession, activeTranscript, readingSession, readingTranscript;
-        private WeeklyLimit serverLimit, sessionLimit;
+        private WeeklyLimit serverLimit, sessionLimit, hookLimit;
+        private string hookSession, serverError;
         private bool queriedSession;
+        internal string Detail { get; private set; }
+
+        internal void RecordHook(CodexUpdate update)
+        {
+            var limit = update.Weekly;
+            if (limit == null || !limit.IsCurrent(DateTimeOffset.UtcNow.ToUnixTimeSeconds())) return;
+            if (hookSession == update.Session && hookLimit != null && hookLimit.ObservedAt > limit.ObservedAt) return;
+            hookSession = update.Session;
+            hookLimit = limit;
+        }
 
         internal string Update(double now, bool visible, string session, string transcript)
         {
@@ -56,9 +75,10 @@ namespace ShinxWidget
             }
             if (serverRead != null && serverRead.IsCompleted)
             {
-                var limit = Result(serverRead);
-                if (limit != null) serverLimit = limit;
-                nextServerRead = now + (limit == null ? 30 : 90);
+                var reply = Result(serverRead);
+                if (reply != null && reply.Limit != null) serverLimit = reply.Limit;
+                serverError = reply == null ? "The local Codex app server could not be reached." : reply.Error;
+                nextServerRead = now + (reply != null && reply.Limit != null ? 90 : 30);
                 serverRead = null;
             }
             if (!visible) return null;
@@ -70,13 +90,22 @@ namespace ShinxWidget
                 sessionRead = Task.Run(() => ReadLocal(session, transcript));
             }
             long wall = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            var best = new[] { sessionLimit, serverLimit }.Where(limit => limit != null && limit.IsCurrent(wall))
+            var fromHook = hookSession == session ? hookLimit : null;
+            var best = new[] { fromHook, sessionLimit, serverLimit }.Where(limit => limit != null && limit.IsCurrent(wall))
                 .OrderByDescending(limit => limit.ObservedAt).FirstOrDefault();
             if (serverRead == null && now >= nextServerRead && queriedSession &&
                 (best == null || wall - best.ObservedAt >= 120))
-                serverRead = Task.Run(() => Read(FindExecutable()));
-            if (best != null) return Label(best, wall);
-            return serverRead != null || !queriedSession ? "Checking weekly usage…" : "Weekly usage unavailable";
+                serverRead = Task.Run(() => ReadServer(FindExecutable()));
+            if (best != null)
+            {
+                string source = best == fromHook ? "Codex activity hook" : best == serverLimit ? "Codex app server" : "local Codex session";
+                Detail = "Weekly usage from " + source + ".";
+                return Label(best, wall);
+            }
+            bool checking = serverRead != null || !queriedSession;
+            Detail = checking ? "Looking for a seven-day rate limit." :
+                ("No current weekly limit in the Codex logs. " + serverError).Trim();
+            return checking ? "Checking weekly usage…" : "Weekly usage unavailable";
         }
 
         private static string Label(WeeklyLimit limit, long now)
@@ -85,7 +114,7 @@ namespace ShinxWidget
                 now - limit.ObservedAt >= 300 ? " (last seen)" : "");
         }
 
-        private static WeeklyLimit Result(Task<WeeklyLimit> task)
+        private static T Result<T>(Task<T> task) where T : class
         {
             if (task.Status == TaskStatus.RanToCompletion) return task.Result;
             if (task.IsFaulted) Debug.WriteLine(task.Exception.GetBaseException().GetType().Name);
@@ -121,9 +150,9 @@ namespace ShinxWidget
                 .Distinct(StringComparer.OrdinalIgnoreCase);
         }
 
-        internal static WeeklyLimit Read(string executable)
+        private static ServerReply ReadServer(string executable)
         {
-            if (String.IsNullOrEmpty(executable)) return null;
+            if (String.IsNullOrEmpty(executable)) return new ServerReply { Error = "No local Codex executable was found." };
             var start = new ProcessStartInfo(executable, "app-server --listen stdio://")
             {
                 WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -144,11 +173,23 @@ namespace ShinxWidget
                         process.StandardInput.WriteLine("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"shinx_widget\",\"title\":\"Shinx Widget\",\"version\":\"1.0\"}}}");
                         process.StandardInput.Flush();
                         var initialized = Response(process, 1, clock);
-                        if (initialized == null) return null;
+                        if (Dict(initialized, "result") == null)
+                            return new ServerReply { Error = "The local Codex app server did not start." };
                         process.StandardInput.WriteLine("{\"method\":\"initialized\"}");
                         process.StandardInput.WriteLine("{\"id\":2,\"method\":\"account/rateLimits/read\"}");
                         process.StandardInput.Flush();
-                        return ParseWeekly(Response(process, 2, clock), DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                        var response = Response(process, 2, clock);
+                        var limit = ParseWeekly(Dict(response, "result"), DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                        if (limit != null) return new ServerReply { Limit = limit };
+                        string error = Value(Dict(response, "error"), "message") as string ?? "";
+                        if (error.IndexOf("auth", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            error.IndexOf("sign in", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            error.IndexOf("token", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            error.IndexOf("login", StringComparison.OrdinalIgnoreCase) >= 0)
+                            return new ServerReply { Error = "The separate Codex process has no usable ChatGPT login." };
+                        return new ServerReply { Error = Dict(response, "result") == null
+                            ? "The Codex app server could not read the account limits."
+                            : "The Codex account response did not include a seven-day limit." };
                     }
                     finally
                     {
@@ -157,9 +198,9 @@ namespace ShinxWidget
                     }
                 }
             }
-            catch (IOException) { return null; }
-            catch (InvalidOperationException) { return null; }
-            catch (System.ComponentModel.Win32Exception) { return null; }
+            catch (IOException) { return new ServerReply { Error = "The local Codex app server connection closed." }; }
+            catch (InvalidOperationException) { return new ServerReply { Error = "The local Codex app server did not respond." }; }
+            catch (System.ComponentModel.Win32Exception) { return new ServerReply { Error = "Windows could not start the local Codex app server." }; }
         }
 
         private static Dictionary<string, object> Response(Process process, int id, Stopwatch clock)
@@ -173,7 +214,7 @@ namespace ShinxWidget
                 try
                 {
                     var message = json.DeserializeObject(line.Result) as Dictionary<string, object>;
-                    if (Equals(Value(message, "id"), id)) return Dict(message, "result");
+                    if (Equals(Value(message, "id"), id)) return message;
                 }
                 catch (ArgumentException) { }
             }
@@ -226,7 +267,7 @@ namespace ShinxWidget
                 // An unrelated turn can arrive before its own transcript has recorded the account's rate limits.
                 // Use the latest weekly snapshot from the same Codex profile while the active file catches up.
                 var recent = RecentTranscripts(path).Select(file => TryReadTranscript(file.FullName))
-                    .Where(limit => limit != null && limit.IsCurrent(now) && now - limit.ObservedAt < 30 * 60)
+                    .Where(limit => limit != null && limit.IsCurrent(now))
                     .OrderByDescending(limit => limit.ObservedAt).FirstOrDefault();
                 return recent != null && (active == null || recent.ObservedAt > active.ObservedAt) ? recent : active;
             }
@@ -235,10 +276,26 @@ namespace ShinxWidget
             catch (ArgumentException) { return active; }
         }
 
-        private static WeeklyLimit TryReadTranscript(string path)
+        internal static WeeklyLimit ReadHookSnapshot(string session, string transcript)
+        {
+            try
+            {
+                // Use the file supplied by this hook, in Codex's own profile and permissions.
+                // A matching rollout name also covers clients using a non-default session folder.
+                if (!String.IsNullOrWhiteSpace(transcript) && Path.IsPathRooted(transcript) &&
+                    Path.GetFileName(transcript).EndsWith("-" + session + ".jsonl", StringComparison.OrdinalIgnoreCase))
+                    return TryReadTranscript(transcript, false);
+                return TryReadTranscript(FindTranscript(session, transcript), false);
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (ArgumentException) { return null; }
+        }
+
+        private static WeeklyLimit TryReadTranscript(string path, bool scanDeeper = true)
         {
             if (path == null) return null;
-            try { return ReadTranscriptTail(path); }
+            try { return ReadTranscriptTail(path, scanDeeper); }
             catch (IOException) { return null; }
             catch (UnauthorizedAccessException) { return null; }
         }
@@ -267,8 +324,8 @@ namespace ShinxWidget
                 (excluded == null || excluded.StartsWith(candidate.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar,
                     StringComparison.OrdinalIgnoreCase)));
             if (root == null) return Enumerable.Empty<FileInfo>();
-            DateTime cutoff = DateTime.UtcNow.AddMinutes(-30);
-            return DatedFolders(root, 2).Where(Directory.Exists)
+            DateTime cutoff = DateTime.UtcNow.AddHours(-24);
+            return DatedFolders(root, 3).Where(Directory.Exists)
                 .SelectMany(folder => new DirectoryInfo(folder).EnumerateFiles("rollout-*.jsonl"))
                 .Where(file => file.LastWriteTimeUtc > cutoff && !String.Equals(file.FullName, excluded, StringComparison.OrdinalIgnoreCase))
                 .OrderByDescending(file => file.LastWriteTimeUtc).Take(6);
@@ -298,13 +355,13 @@ namespace ShinxWidget
             return null;
         }
 
-        internal static WeeklyLimit ReadTranscriptTail(string path)
+        internal static WeeklyLimit ReadTranscriptTail(string path, bool scanDeeper)
         {
             using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
                 long end = stream.Length;
                 var latest = ReadTail(stream, end, 768 * 1024);
-                return latest ?? (end > 768 * 1024 ? ReadTail(stream, end, 4 * 1024 * 1024) : null);
+                return latest ?? (scanDeeper && end > 768 * 1024 ? ReadTail(stream, end, 4 * 1024 * 1024) : null);
             }
         }
 
