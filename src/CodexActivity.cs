@@ -1,11 +1,13 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 namespace ShinxWidget
@@ -14,9 +16,11 @@ namespace ShinxWidget
     {
         private sealed class Turn
         {
-            internal double Started, Seen;
+            internal double Started, Seen, NextCheck;
+            internal long Sequence, PromptTime;
             internal int PlanDone, PlanTotal;
-            internal string Session, Transcript;
+            internal string Session, Id, Transcript, Project;
+            internal Task<string> TranscriptCheck;
             internal readonly Dictionary<string, string> Tools = new Dictionary<string, string>();
             internal string RecentTool;
             internal bool Waiting;
@@ -25,11 +29,11 @@ namespace ShinxWidget
         private readonly Dictionary<string, Turn> turns = new Dictionary<string, Turn>();
         private readonly HashSet<string> finished = new HashSet<string>();
         private readonly Queue<string> finishOrder = new Queue<string>();
-        private double noticeUntil;
-        private string notice;
+        private long nextSequence;
+        private readonly List<ActivityBubble> notices = new List<ActivityBubble>();
         internal bool Connected { get; private set; }
         internal bool Working { get { return turns.Count > 0; } }
-        private Turn Current { get { return turns.Values.OrderByDescending(entry => entry.Seen).FirstOrDefault(); } }
+        private Turn Current { get { return turns.Values.OrderByDescending(entry => entry.Sequence).FirstOrDefault(); } }
         internal string Session { get { var current = Current; return current == null ? null : current.Session; } }
         internal string Transcript { get { var current = Current; return current == null ? null : current.Transcript; } }
 
@@ -38,58 +42,60 @@ namespace ShinxWidget
             turns.Clear();
             finished.Clear();
             finishOrder.Clear();
-            noticeUntil = 0;
+            notices.Clear();
             Connected = false;
         }
 
-        internal string Status(double now)
+        private static string Status(Turn turn)
         {
-            foreach (string key in turns.Where(entry => now - entry.Value.Seen > 1800).Select(entry => entry.Key).ToArray())
-                turns.Remove(key);
-            if (Working)
-            {
-                var turn = Current;
-                if (turn.Waiting) return "Waiting for approval…";
-                string status;
-                if (turn.RecentTool != null && turn.Tools.TryGetValue(turn.RecentTool, out status)) return status;
-                return turn.Tools.Values.FirstOrDefault() ?? "Thinking…";
-            }
-            return now < noticeUntil ? notice : null;
+            if (turn.Waiting) return "Waiting for approval…";
+            string status;
+            if (turn.RecentTool != null && turn.Tools.TryGetValue(turn.RecentTool, out status)) return status;
+            return turn.Tools.Values.FirstOrDefault() ?? "Thinking…";
         }
 
         internal bool Receive(CodexUpdate update, double now)
         {
             Connected = true;
-            string key = update.Session + "/" + update.Turn;
+            Turn turn;
+            turns.TryGetValue(update.Session, out turn);
+            string id = update.Turn == "session" ? null : update.Turn;
             if (update.Phase == "session-ended")
             {
-                foreach (string active in turns.Keys.Where(value => value.StartsWith(update.Session + "/", StringComparison.Ordinal)).ToArray())
-                    turns.Remove(active);
+                if (turn != null) Close(turn);
                 return false;
             }
-            if (finished.Contains(key)) return false;
+            if (id != null && finished.Contains(update.Session + "/" + id)) return false;
+            if (turn != null && update.HookTime.HasValue && update.HookTime.Value < turn.PromptTime) return false;
+
             if (update.Phase == "ready" || update.Phase == "ended" || update.Phase == "interrupted")
             {
-                turns.Remove(key);
-                finished.Add(key);
-                finishOrder.Enqueue(key);
-                if (finishOrder.Count > 64) finished.Remove(finishOrder.Dequeue());
-                notice = update.Phase == "ready" ? "Reply ready!" :
-                    (update.Phase == "ended" ? "Turn ended" : "Interrupted");
-                noticeUntil = now + 6;
-                return update.Phase == "ready" && !Working;
+                Remember(update.Session, id);
+                return Matches(turn, id) && End(turn, update.Phase, now);
             }
 
-            Turn turn;
-            if (!turns.TryGetValue(key, out turn)) turns.Add(key, turn = new Turn { Started = now });
+            if (update.Phase == "started" && !Matches(turn, id))
+            {
+                if (turn != null) Close(turn);
+                turn = new Turn { Session = update.Session, Started = now, Sequence = ++nextSequence,
+                    PromptTime = update.HookTime ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() };
+                turns.Add(update.Session, turn);
+            }
+            if (!Matches(turn, id)) return false;
+            if (turn.Id == null && id != null && update.Phase == "started")
+            {
+                turn.Id = id;
+                turn.TranscriptCheck = null;
+                turn.NextCheck = now;
+            }
             turn.Seen = now;
             if (update.PlanTotal.HasValue)
             {
                 turn.PlanTotal = update.PlanTotal.Value;
                 turn.PlanDone = update.PlanDone;
             }
-            turn.Session = update.Session;
             if (update.Transcript != null) turn.Transcript = update.Transcript;
+            if (update.Project != null) turn.Project = update.Project;
             turn.Waiting = update.Phase == "permission";
             switch (update.Phase)
             {
@@ -107,13 +113,141 @@ namespace ShinxWidget
             return false;
         }
 
-        internal string Progress(double now)
+        private static bool Matches(Turn turn, string id)
         {
-            var turn = Current;
-            if (turn == null) return null;
-            var age = TimeSpan.FromSeconds(Math.Max(0, now - turn.Started));
-            string elapsed = age.TotalHours >= 1 ? age.ToString(@"h\:mm\:ss") : age.ToString(@"m\:ss");
-            return turn.PlanTotal > 0 ? turn.PlanDone + "/" + turn.PlanTotal + " steps · " + elapsed : elapsed + " elapsed";
+            return turn != null && (id == null || turn.Id == null || turn.Id == id);
+        }
+
+        private void Remember(string session, string id)
+        {
+            if (id == null) return;
+            string key = session + "/" + id;
+            if (!finished.Add(key)) return;
+            finishOrder.Enqueue(key);
+            if (finishOrder.Count > 64) finished.Remove(finishOrder.Dequeue());
+        }
+
+        private void Close(Turn turn)
+        {
+            turns.Remove(turn.Session);
+            Remember(turn.Session, turn.Id);
+        }
+
+        private bool End(Turn turn, string phase, double now)
+        {
+            Close(turn);
+            notices.Add(new ActivityBubble { Key = turn.Sequence.ToString(), Source = "Codex", Context = turn.Project,
+                Started = turn.Started, Finished = now,
+                Status = phase == "ready" ? "Reply ready!" : (phase == "ended" ? "Turn ended" : "Interrupted"),
+                Progress = ElapsedTime(now - turn.Started) + " total" });
+            return phase == "ready";
+        }
+
+        internal bool CheckCompletions(double now)
+        {
+            bool replyReady = false;
+            foreach (var turn in turns.Values.ToArray())
+            {
+                if (turn.TranscriptCheck != null && turn.TranscriptCheck.IsCompleted)
+                {
+                    var check = turn.TranscriptCheck;
+                    turn.TranscriptCheck = null;
+                    if (check.Status == TaskStatus.RanToCompletion && check.Result != null)
+                    {
+                        replyReady |= End(turn, check.Result, now);
+                        continue;
+                    }
+                }
+                if (now - turn.Seen > 1800)
+                {
+                    Close(turn);
+                    continue;
+                }
+                if (turn.TranscriptCheck != null || now < turn.NextCheck) continue;
+                turn.NextCheck = now + 2;
+                string session = turn.Session, id = turn.Id, transcript = turn.Transcript;
+                long promptTime = turn.PromptTime;
+                turn.TranscriptCheck = Task.Run(() => ReadCompletion(session, id, transcript, promptTime));
+            }
+            return replyReady;
+        }
+
+        internal static string ReadCompletion(string session, string id, string transcript, long promptTime)
+        {
+            try
+            {
+                string path = CodexUsage.FindTranscript(session, transcript);
+                if (path == null) return null;
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    const int maxBytes = 512 * 1024;
+                    long start = Math.Max(0, stream.Length - maxBytes);
+                    stream.Position = start;
+                    var buffer = new byte[maxBytes];
+                    int count = 0, read;
+                    while (count < buffer.Length && (read = stream.Read(buffer, count, buffer.Length - count)) > 0) count += read;
+                    var lines = Encoding.UTF8.GetString(buffer, 0, count).Split('\n');
+                    var json = new JavaScriptSerializer();
+                    for (int i = lines.Length - 1; i >= (start == 0 ? 0 : 1); i--)
+                    {
+                        string line = lines[i];
+                        if (!line.Contains("\"event_msg\"") || (!line.Contains("\"task_complete\"") && !line.Contains("\"turn_aborted\""))) continue;
+                        try
+                        {
+                            var row = json.DeserializeObject(line) as Dictionary<string, object>;
+                            object data;
+                            if (row == null || !row.ContainsKey("type") || !Equals(row["type"], "event_msg") ||
+                                !row.TryGetValue("payload", out data)) continue;
+                            var payload = data as Dictionary<string, object>;
+                            string eventId = CodexUpdate.Read(payload, "turn_id"), root = CodexUpdate.Read(payload, "root_turn_id");
+                            if (eventId == null || (root != null && root != eventId)) continue;
+                            if (id != null)
+                            {
+                                if (id != eventId) continue;
+                            }
+                            else
+                            {
+                                DateTimeOffset stamp;
+                                if (!DateTimeOffset.TryParse(CodexUpdate.Read(row, "timestamp"), CultureInfo.InvariantCulture,
+                                    DateTimeStyles.AssumeUniversal, out stamp) || stamp.ToUnixTimeMilliseconds() < promptTime) continue;
+                            }
+                            switch (CodexUpdate.Read(payload, "type"))
+                            {
+                                case "turn_aborted": return "interrupted";
+                                case "task_complete": return String.IsNullOrWhiteSpace(CodexUpdate.Read(payload, "last_agent_message")) ? "ended" : "ready";
+                            }
+                        }
+                        catch (ArgumentException) { }
+                        catch (InvalidOperationException) { }
+                    }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (ArgumentException) { }
+            catch (NotSupportedException) { }
+            return null;
+        }
+
+        internal void AddBubbles(List<ActivityBubble> bubbles, double now, bool visible, string usage)
+        {
+            notices.RemoveAll(entry => now - entry.Finished.Value >= 6);
+            if (!visible) return;
+            bubbles.AddRange(notices);
+            var current = usage == null ? null : Current;
+            foreach (var turn in turns.Values)
+            {
+                string elapsed = ElapsedTime(now - turn.Started);
+                bubbles.Add(new ActivityBubble { Key = turn.Sequence.ToString(), Source = "Codex", Context = turn.Project, Started = turn.Started,
+                    Status = Status(turn), Usage = turn == current ? usage : null, Progress = turn.PlanTotal > 0
+                        ? turn.PlanDone + "/" + turn.PlanTotal + " steps · " + elapsed : elapsed + " elapsed" });
+            }
+        }
+
+        internal static string ElapsedTime(double seconds)
+        {
+            var age = TimeSpan.FromSeconds(Math.Max(0, seconds));
+            return age.TotalHours >= 1 ? age.ToString(@"h\:mm\:ss") : age.ToString(@"m\:ss");
         }
 
         private static string Label(string phase)
@@ -145,6 +279,8 @@ namespace ShinxWidget
         public string Tool { get; set; }
         public string Phase { get; set; }
         public string Transcript { get; set; }
+        public string Project { get; set; }
+        public long? HookTime { get; set; }
         public int PlanDone { get; set; }
         public int? PlanTotal { get; set; }
         public int? WeeklyRemaining { get; set; }
@@ -169,7 +305,7 @@ namespace ShinxWidget
             }
         }
 
-        private static string Read(Dictionary<string, object> data, string key)
+        internal static string Read(Dictionary<string, object> data, string key)
         {
             object value;
             return data != null && data.TryGetValue(key, out value) ? value as string : null;
@@ -180,10 +316,12 @@ namespace ShinxWidget
             if (Read(data, "Type") != "codex") return null;
             var update = new CodexUpdate
             {
-                Type = "codex", Session = Read(data, "Session") ?? "", Turn = Read(data, "Turn") ?? "",
+                Type = "codex", Session = Read(data, "Session") ?? "", Turn = Read(data, "Turn"),
                 Tool = Read(data, "Tool") ?? "", Phase = Read(data, "Phase")
             };
             update.Transcript = TranscriptPath(Read(data, "Transcript"));
+            update.Project = ActivityBubble.ContextLabel(Read(data, "Project"));
+            update.HookTime = LongValue(data, "HookTime");
             object weekly;
             if (data.TryGetValue("WeeklyRemaining", out weekly) && weekly is int)
             {
@@ -199,7 +337,7 @@ namespace ShinxWidget
                 update.PlanTotal = (int)total;
                 update.PlanDone = (int)done;
             }
-            return Identifier.IsMatch(update.Session) && Identifier.IsMatch(update.Turn) &&
+            return Identifier.IsMatch(update.Session) && (update.Turn == null || Identifier.IsMatch(update.Turn)) &&
                 Identifier.IsMatch(update.Tool) && Phases.Contains(update.Phase) ? update : null;
         }
 
@@ -239,12 +377,15 @@ namespace ShinxWidget
             }
 
             string session = Read(hook, "session_id") ?? "";
-            string turn = Read(hook, "turn_id") ?? "session";
+            string turn = Read(hook, "turn_id");
             string tool = Read(hook, "tool_use_id") ?? "current";
-            if (!Identifier.IsMatch(session) || !Identifier.IsMatch(turn)) return null;
+            if (!Identifier.IsMatch(session) || (turn != null && !Identifier.IsMatch(turn))) return null;
             if (!Identifier.IsMatch(tool)) tool = "current";
+            string directory = (Read(hook, "cwd") ?? "").TrimEnd('\\', '/');
+            string project = directory.Substring(directory.LastIndexOfAny(new[] { '\\', '/' }) + 1);
             var update = new CodexUpdate { Type = "codex", Session = session, Turn = turn, Tool = tool, Phase = phase,
-                Transcript = TranscriptPath(Read(hook, "transcript_path")) };
+                Project = ActivityBubble.ContextLabel(project), Transcript = TranscriptPath(Read(hook, "transcript_path")),
+                HookTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() };
             object planInput;
             if (phase == "tool-ended" && toolName == "update_plan" && hook.TryGetValue("tool_input", out planInput))
                 ReadPlan(update, planInput as Dictionary<string, object>);

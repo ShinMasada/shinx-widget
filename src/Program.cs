@@ -28,6 +28,20 @@ namespace ShinxWidget
                 CodexHooks.Relay();
                 return;
             }
+            if (arguments.Length == 1 && (arguments[0] == "--register-browser" || arguments[0] == "--unregister-browser"))
+            {
+                try
+                {
+                    if (arguments[0] == "--register-browser") BrowserRegistration.Install();
+                    else BrowserRegistration.Uninstall();
+                }
+                catch (Exception error)
+                {
+                    Console.Error.WriteLine(error.Message);
+                    Environment.ExitCode = 1;
+                }
+                return;
+            }
 
             bool firstInstance;
             using (var settingsSignal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\" + BrowserBridge.PipeName + ".Settings"))
@@ -73,6 +87,7 @@ namespace ShinxWidget
         private WorldWindow meadow;
         private Button settingsFocus;
         private TextBlock settingsState;
+        private string browserSetup;
 
         internal Widget()
         {
@@ -139,6 +154,7 @@ namespace ShinxWidget
 
         private void ToggleFocus()
         {
+            if (!focus.Active && focus.Settings.Sites.Length > 0) RegisterBrowser();
             focus.Toggle();
             UpdateFocusLabels();
         }
@@ -168,9 +184,14 @@ namespace ShinxWidget
         private void UpdateStatusLabels()
         {
             if (settingsWindow == null) return;
+            Setting<TextBlock>("FocusDetail").Text = focus.FocusDetail ?? "Start focus to watch the app or tab you’re using.";
+            Setting<TextBlock>("BrowserConnection").Text = focus.BrowserDetail;
+            Setting<TextBlock>("BrowserSetupNote").Text = browserSetup;
             Setting<TextBlock>("PetState").Text = "Shinx is " + focus.PetState.ToLowerInvariant();
             Setting<TextBlock>("CodexState").Text = focus.CodexStatus ??
-                (focus.CodexConnected ? "Connected · Idle" : "Waiting for a local Codex event");
+                (focus.CodexConnected || focus.ChatGptConnected ? "Connected · Idle" : "Waiting for activity");
+            Setting<TextBlock>("ChatGptConnection").Text = focus.ChatGptConnected ? "ChatGPT.com browser connection ready."
+                : browserSetup ?? "ChatGPT.com uses the Shinx extension in Chrome or Edge.";
             var weekly = Setting<TextBlock>("WeeklyState");
             weekly.Text = focus.WeeklyStatus;
             weekly.Visibility = focus.WeeklyStatus == null ? Visibility.Collapsed : Visibility.Visible;
@@ -195,7 +216,7 @@ namespace ShinxWidget
 
             using (var source = Assembly.GetExecutingAssembly().GetManifestResourceStream("ShinxWidget.Settings.xaml"))
                 settingsWindow = (Window)XamlReader.Load(source);
-            Setting<Image>("Portrait").Source = pet.Portrait;
+            Setting<Image>("Portrait").Source = SpriteClip.LoadImage("Settings-Portrait.png");
             settingsFocus = Setting<Button>("FocusToggle");
             settingsState = Setting<TextBlock>("FocusState");
             SetUpFocusPage();
@@ -233,6 +254,7 @@ namespace ShinxWidget
             chase.IsChecked = focus.Settings.TabChase;
             Setting<Button>("DemoButton").Click += delegate { OpenDemo(); };
             Setting<Button>("ChaseDemo").Click += delegate { OpenDemo(true); };
+            Setting<Button>("ConnectBrowser").Click += delegate { RegisterBrowser(); };
             Setting<Button>("ChooseApp").Click += delegate
             {
                 var picker = new OpenFileDialog { Filter = "Windows apps (*.exe)|*.exe", Title = "Choose an app" };
@@ -252,6 +274,19 @@ namespace ShinxWidget
             };
         }
 
+        private void RegisterBrowser()
+        {
+            try
+            {
+                BrowserRegistration.Install();
+                browserSetup = "Windows connection ready. Click the Shinx icon in Chrome or Edge to reconnect.";
+            }
+            catch (IOException) { browserSetup = "Windows couldn’t write the browser connection file."; }
+            catch (UnauthorizedAccessException) { browserSetup = "Windows denied access to the browser connection."; }
+            catch (System.Security.SecurityException) { browserSetup = "Windows denied access to the browser connection."; }
+            UpdateStatusLabels();
+        }
+
         private void SetUpPetPage()
         {
             Setting<RadioButton>(focus.Settings.Mode.ToString()).IsChecked = true;
@@ -259,12 +294,27 @@ namespace ShinxWidget
             var feedback = Setting<TextBlock>("PetFeedback");
             pixel.IsChecked = focus.Settings.ClassicArt;
             var shiny = Setting<CheckBox>("ShinyEncounters");
+            var rate = Setting<ComboBox>("ShinyRate");
+            foreach (int value in FocusSettings.ShinyRates)
+                rate.Items.Add(new ComboBoxItem { Content = "1 in " + value, Tag = value });
+            rate.SelectedIndex = Array.IndexOf(FocusSettings.ShinyRates, focus.Settings.ShinyDenominator);
             shiny.IsChecked = focus.Settings.ShinyEncounters;
+            rate.IsEnabled = focus.Settings.ShinyEncounters;
             shiny.Click += delegate
             {
                 var preferences = focus.Settings.Copy();
                 preferences.ShinyEncounters = shiny.IsChecked == true;
                 if (!SaveSettings(preferences, feedback, focus.UpdatePetSettings)) shiny.IsChecked = focus.Settings.ShinyEncounters;
+                rate.IsEnabled = focus.Settings.ShinyEncounters;
+            };
+            rate.SelectionChanged += delegate
+            {
+                var item = rate.SelectedItem as ComboBoxItem;
+                if (item == null || (int)item.Tag == focus.Settings.ShinyDenominator) return;
+                var preferences = focus.Settings.Copy();
+                preferences.ShinyDenominator = (int)item.Tag;
+                if (!SaveSettings(preferences, feedback, focus.UpdatePetSettings))
+                    rate.SelectedIndex = Array.IndexOf(FocusSettings.ShinyRates, focus.Settings.ShinyDenominator);
             };
             foreach (PetMode mode in Enum.GetValues(typeof(PetMode)))
             {
@@ -345,11 +395,13 @@ namespace ShinxWidget
         private void SetUpCodexPage()
         {
             var show = Setting<CheckBox>("ShowCodex");
+            var chatGpt = Setting<CheckBox>("ShowChatGpt");
             var celebrate = Setting<CheckBox>("Celebrate");
             var weekly = Setting<CheckBox>("WeeklyUsage");
             var progress = Setting<CheckBox>("CodexProgress");
             var feedback = Setting<TextBlock>("CodexFeedback");
             show.IsChecked = focus.Settings.ShowCodex;
+            chatGpt.IsChecked = focus.Settings.ShowChatGpt;
             celebrate.IsChecked = focus.Settings.Celebrate;
             weekly.IsChecked = focus.Settings.WeeklyUsage;
             progress.IsChecked = focus.Settings.CodexProgress;
@@ -357,6 +409,7 @@ namespace ShinxWidget
             {
                 var preferences = focus.Settings.Copy();
                 preferences.ShowCodex = show.IsChecked == true;
+                preferences.ShowChatGpt = chatGpt.IsChecked == true;
                 preferences.Celebrate = celebrate.IsChecked == true;
                 preferences.WeeklyUsage = weekly.IsChecked == true;
                 preferences.CodexProgress = progress.IsChecked == true;
@@ -364,11 +417,13 @@ namespace ShinxWidget
                 UpdateStatusLabels();
             };
             show.Click += change;
+            chatGpt.Click += change;
             celebrate.Click += change;
             weekly.Click += change;
             progress.Click += change;
             Setting<Button>("PreviewCodex").Click += delegate { focus.PreviewCodex(); };
             Setting<Button>("ConnectCodex").Click += delegate { ConfigureCodex(true, feedback); };
+            Setting<Button>("ConnectChatGpt").Click += delegate { RegisterBrowser(); };
             Setting<Button>("DisconnectCodex").Click += delegate { ConfigureCodex(false, feedback); };
         }
 

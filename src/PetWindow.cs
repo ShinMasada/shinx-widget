@@ -1,6 +1,5 @@
 using System;
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Media;
@@ -164,7 +163,9 @@ namespace ShinxWidget
         private PetPose pose;
         private Point? tapPoint;
         private bool tabTarget;
-        private string codexStatus, weeklyUsage, codexProgress;
+        private ActivityOverlay activityOverlay;
+        private ActivityBubble[] activity = new ActivityBubble[0];
+        private bool showActivityProgress;
 
         internal event Action Interaction;
         internal event Action Repositioned;
@@ -175,7 +176,6 @@ namespace ShinxWidget
         internal double TapImpact { get { return tap.Impact; } }
         internal PetPose Pose { get { return pose; } }
         internal bool PixelArt { get; set; }
-        internal BitmapSource Portrait { get { return awakeArt.Smooth; } }
         internal bool CareMenuOpen { get { return careMenu.IsOpen; } }
 
         internal PetWindow()
@@ -301,11 +301,10 @@ namespace ShinxWidget
             rippleSince = clock.Elapsed.TotalSeconds;
         }
 
-        internal void ShowCodex(string status, string usage, string progress)
+        internal void ShowActivity(ActivityBubble[] bubbles, bool showProgress)
         {
-            codexStatus = status;
-            weeklyUsage = usage;
-            codexProgress = progress;
+            activity = bubbles;
+            showActivityProgress = showProgress;
         }
 
         internal void Celebrate()
@@ -357,7 +356,7 @@ namespace ShinxWidget
                     pose == PetPose.Eat || pose == PetPose.Play);
             }
             Point? local = tapPoint.HasValue ? (Point?)drawing.PointFromScreen(tapPoint.Value) : null;
-            string status = pose == PetPose.Tap || tapPoint.HasValue ? null : codexStatus;
+            var bubbles = pose == PetPose.Tap || tapPoint.HasValue ? Array.Empty<ActivityBubble>() : activity;
             Point cursor = WindowsApi.Cursor();
             Point center = Center;
             var work = WindowsApi.WorkArea(center);
@@ -367,10 +366,10 @@ namespace ShinxWidget
             bounds.Inflate(6, 5);
             careMenu.Update(drawing.PointFromScreen(cursor), bounds,
                 !Busy && !tapPoint.HasValue && center.Y + 100 * scale <= work.Bottom, now);
-            bool below = center.Y - 112 * scale < work.Top;
+            if (activityOverlay == null && bubbles.Length > 0) activityOverlay = new ActivityOverlay(this);
+            if (activityOverlay != null) activityOverlay.Update(bubbles, showActivityProgress, center, work, scale, careMenu.IsOpen);
             drawing.Update(frame, PixelArt, now - petSince, now - rippleSince,
-                now - celebrationSince, local, tabTarget, status, status == null ? null : weeklyUsage,
-                status == null ? null : codexProgress, below, breath,
+                now - celebrationSince, local, tabTarget, breath,
                 snack, now - berrySince, pose == PetPose.Play ? now - poseSince : -1);
         }
 
@@ -429,8 +428,7 @@ namespace ShinxWidget
             private double petAge, rippleAge, celebrationAge, breath, berryAge, playAge;
             private BitmapSource berry;
             private Point? point;
-            private bool browser, pixelArt, bubbleBelow;
-            private string status, usage, progress;
+            private bool browser, pixelArt;
 
             internal PetDrawing()
             {
@@ -438,14 +436,14 @@ namespace ShinxWidget
             }
 
             internal void Update(SpriteFrame nextFrame, bool pixelated, double pet, double ripple, double celebration,
-                Point? target, bool tab, string text, string quota, string steps, bool below, double breathe,
+                Point? target, bool tab, double breathe,
                 BitmapSource treat, double tossed, double playing)
             {
                 bool animating = pet < 0.8 || petAge < 0.8 || ripple < 0.35 || rippleAge < 0.35 ||
                     celebration < 0.72 || celebrationAge < 0.72 || tossed < 0.94 || berryAge < 0.94 ||
                     playing >= 0 || playAge >= 0;
                 if (frame == nextFrame && point == target && browser == tab && pixelArt == pixelated &&
-                    status == text && usage == quota && progress == steps && bubbleBelow == below && breath == breathe && !animating) return;
+                    breath == breathe && !animating) return;
                 if (pixelArt != pixelated)
                     RenderOptions.SetBitmapScalingMode(this, pixelated ? BitmapScalingMode.NearestNeighbor : BitmapScalingMode.HighQuality);
                 frame = nextFrame;
@@ -455,10 +453,6 @@ namespace ShinxWidget
                 celebrationAge = celebration;
                 point = target;
                 browser = tab;
-                status = text;
-                usage = quota;
-                progress = steps;
-                bubbleBelow = below;
                 breath = breathe;
                 berry = treat;
                 berryAge = tossed;
@@ -525,25 +519,6 @@ namespace ShinxWidget
                     context.Pop();
                     context.Pop();
                 }
-                if (status != null)
-                {
-                    double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-                    var lines = new[] {
-                        new FormattedText(status, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
-                            new Typeface("Segoe UI Semibold"), 12, Brushes.White, dpi),
-                        Detail(progress, Brushes.White, dpi), Detail(usage, Gold, dpi)
-                    }.Where(line => line != null).ToArray();
-                    double bubbleWidth = lines.Max(line => line.Width);
-                    double bubbleHeight = lines.Sum(line => line.Height + 2) - 2;
-                    double top = y + (bubbleBelow ? 36 : -60 - bubbleHeight);
-                    context.DrawRoundedRectangle(Dark, new Pen(Gold, 0.9),
-                        new Rect(x - bubbleWidth / 2 - 10, top - 5, bubbleWidth + 20, bubbleHeight + 10), 8, 8);
-                    foreach (var line in lines)
-                    {
-                        context.DrawText(line, new Point(x - line.Width / 2, top));
-                        top += line.Height + 2;
-                    }
-                }
                 if (point.HasValue && rippleAge < 0.35)
                 {
                     context.PushOpacity(1 - rippleAge / 0.35);
@@ -553,11 +528,6 @@ namespace ShinxWidget
                 }
             }
 
-            private static FormattedText Detail(string line, Brush color, double dpi)
-            {
-                return line == null ? null : new FormattedText(line, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
-                    new Typeface("Segoe UI"), 10.5, color, dpi);
-            }
         }
     }
 }

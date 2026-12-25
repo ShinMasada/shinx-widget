@@ -72,7 +72,7 @@ namespace ShinxWidget
         [DllImport("user32.dll")]
         private static extern bool IsIconic(IntPtr window);
         [DllImport("user32.dll")]
-        private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+        private static extern IntPtr GetWindow(IntPtr window, uint command);
         [DllImport("user32.dll")]
         internal static extern bool GetWindowRect(IntPtr window, out Rectangle rectangle);
         [DllImport("user32.dll")]
@@ -81,7 +81,7 @@ namespace ShinxWidget
         private static extern IntPtr MonitorFromPoint(CursorPoint point, int flags);
         [DllImport("user32.dll")]
         private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
-        [DllImport("user32.dll")]
+        [DllImport("user32.dll", SetLastError = true)]
         private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam,
@@ -101,11 +101,15 @@ namespace ShinxWidget
 
         internal static NativeWindow Foreground()
         {
-            IntPtr handle = GetForegroundWindow();
+            return Identify(GetForegroundWindow());
+        }
+
+        internal static NativeWindow Identify(IntPtr handle)
+        {
             if (handle == IntPtr.Zero) return new NativeWindow();
             uint pid;
             uint thread = GetWindowThreadProcessId(handle, out pid);
-            return new NativeWindow { Handle = handle, ProcessId = pid, ThreadId = thread };
+            return thread == 0 ? new NativeWindow() : new NativeWindow { Handle = handle, ProcessId = pid, ThreadId = thread };
         }
 
         internal static string ProcessName(uint id)
@@ -120,16 +124,31 @@ namespace ShinxWidget
             catch (System.ComponentModel.Win32Exception) { return String.Empty; }
         }
 
-        internal static bool TryClose(NativeWindow window)
+        internal static bool TryClose(NativeWindow window, NativeWindow foreground, out int error)
         {
-            return window.IsSame(Foreground()) && IsWindowVisible(window.Handle) && !IsIconic(window.Handle) &&
-                PostMessage(window.Handle, WmClose, IntPtr.Zero, IntPtr.Zero);
+            error = 0;
+            if (!foreground.IsSame(Foreground()) || !window.IsSame(Identify(window.Handle)) ||
+                !IsWindowVisible(window.Handle) || IsIconic(window.Handle)) return false;
+            if (!window.IsSame(CloseTarget(foreground))) return false;
+            if (PostMessage(window.Handle, WmClose, IntPtr.Zero, IntPtr.Zero)) return true;
+            error = Marshal.GetLastWin32Error();
+            return false;
         }
 
-        internal static IntPtr RootOwner(IntPtr window)
+        internal static NativeWindow CloseTarget(NativeWindow foreground)
         {
-            const uint rootOwner = 3;
-            return GetAncestor(window, rootOwner);
+            const uint owner = 4;
+            var target = foreground;
+            IntPtr handle = GetWindow(foreground.Handle, owner);
+            while (handle != IntPtr.Zero)
+            {
+                var parent = Identify(handle);
+                if (parent.ProcessId != foreground.ProcessId) break;
+                Rectangle bounds;
+                if (TryBounds(handle, out bounds)) target = parent;
+                handle = GetWindow(handle, owner);
+            }
+            return target;
         }
 
         internal static bool TryBounds(IntPtr window, out Rectangle rect)
@@ -195,10 +214,10 @@ namespace ShinxWidget
             SetWindowPos(window, IntPtr.Zero, x, y, 0, 0, noSizeNoZOrderNoActivate);
         }
 
-        internal static void SizeOverlay(IntPtr window, Rectangle bounds)
+        internal static void SizeOverlay(IntPtr window, Rectangle bounds, bool noActivate = false)
         {
-            const uint noZOrder = 0x0004;
-            SetWindowPos(window, IntPtr.Zero, bounds.Left, bounds.Top, bounds.Width, bounds.Height, noZOrder);
+            const uint noZOrder = 0x0004, skipActivation = 0x0010;
+            SetWindowPos(window, IntPtr.Zero, bounds.Left, bounds.Top, bounds.Width, bounds.Height, noZOrder | (noActivate ? skipActivation : 0));
         }
     }
 }

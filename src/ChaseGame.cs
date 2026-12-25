@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -6,16 +7,29 @@ using System.Windows.Media;
 
 namespace ShinxWidget
 {
-    internal enum ChaseTool { Box, Snack }
+    internal enum ChaseTool { Box, Berry }
 
     internal sealed class ChaseGame : IDisposable
     {
         internal const double RoundSeconds = 7;
+        private const double Cooldown = 0.65;
+        private static readonly ControlTemplate ToolTemplate = MakeToolTemplate();
+
+        private sealed class Marker
+        {
+            internal Window Window;
+            internal IntPtr Handle;
+            internal Point From, Target;
+            internal double Started, Flight;
+        }
+
         private readonly Action<ChaseTool> choose;
-        private Window panel, boxMarker, snackMarker;
+        private readonly Dictionary<int, Marker> markers = new Dictionary<int, Marker>();
+        private Window panel;
         private TextBlock title, timer;
-        private Button box, snack;
-        private double end, dismiss;
+        private Button box, berry;
+        private double end, dismiss, boxReady, berryReady;
+        private int used;
 
         internal ChaseGame(Action<ChaseTool> choose)
         {
@@ -25,13 +39,15 @@ namespace ShinxWidget
         internal bool Active { get; private set; }
         internal double Remaining(double now) { return Math.Max(0, end - now); }
 
-        internal void Start(Point pet, double scale, double now, bool practice)
+        internal void Start(Point pet, double scale, double now, string target)
         {
             if (panel == null) MakePanel();
             Active = true;
             end = now + RoundSeconds;
-            title.Text = practice ? "Save the test window" : "Save this tab";
-            box.IsEnabled = snack.IsEnabled = true;
+            title.Text = "Save " + target;
+            used = 0;
+            boxReady = berryReady = now;
+            box.IsEnabled = berry.IsEnabled = true;
             timer.Text = "Hold out for " + RoundSeconds.ToString("0.0") + " s";
             var area = WindowsApi.WorkArea(pet);
             panel.Show();
@@ -41,32 +57,55 @@ namespace ShinxWidget
             WindowsApi.MoveOverlay(handle, area.Left + (int)(24 * scale), area.Bottom - bounds.Height - (int)(24 * scale));
         }
 
-        internal bool Use(ChaseTool tool, Point position)
+        internal int? Use(ChaseTool tool, Point from, Point position, double now)
         {
-            var control = tool == ChaseTool.Box ? box : snack;
-            if (!Active || !control.IsEnabled) return false;
-            control.IsEnabled = false;
-            Window marker;
-            if (tool == ChaseTool.Box)
-                marker = boxMarker ?? (boxMarker = MakeMarker(tool));
-            else
-                marker = snackMarker ?? (snackMarker = MakeMarker(tool));
-            marker.Show();
-            IntPtr handle = new WindowInteropHelper(marker).Handle;
-            WindowsApi.Rectangle bounds;
-            WindowsApi.GetWindowRect(handle, out bounds);
-            WindowsApi.MoveOverlay(handle, (int)(position.X - bounds.Width / 2.0), (int)(position.Y - bounds.Height / 2.0));
-            return true;
+            bool isBox = tool == ChaseTool.Box;
+            if (!Active || now >= end || now < (isBox ? boxReady : berryReady)) return null;
+            if (isBox) boxReady = now + Cooldown;
+            else berryReady = now + Cooldown;
+            (isBox ? box : berry).IsEnabled = false;
+            var window = MakeMarker(tool);
+            window.Show();
+            var marker = new Marker { Window = window, Handle = new WindowInteropHelper(window).Handle,
+                From = from, Target = position, Started = now, Flight = isBox ? 0.20 : 0.32 };
+            markers.Add(++used, marker);
+            MoveMarker(marker, from);
+            return used;
         }
 
-        internal void SnackReached()
+        internal void RemoveMarker(int id)
         {
-            if (snackMarker != null) snackMarker.Hide();
+            Marker marker;
+            if (!markers.TryGetValue(id, out marker)) return;
+            marker.Window.Close();
+            markers.Remove(id);
+        }
+
+        private static void MoveMarker(Marker marker, Point position)
+        {
+            WindowsApi.Rectangle bounds;
+            if (WindowsApi.GetWindowRect(marker.Handle, out bounds))
+                WindowsApi.MoveOverlay(marker.Handle, (int)(position.X - bounds.Width / 2.0),
+                    (int)(position.Y - bounds.Height / 2.0));
         }
 
         internal void Update(double now)
         {
-            if (Active) timer.Text = "Hold out for " + Remaining(now).ToString("0.0") + " s";
+            if (Active)
+            {
+                timer.Text = "Hold out for " + Remaining(now).ToString("0.0") + " s" + (used == 0 ? "" : "  ·  " + used + " used");
+                box.IsEnabled = now < end && now >= boxReady;
+                berry.IsEnabled = now < end && now >= berryReady;
+                foreach (var marker in markers.Values)
+                {
+                    if (marker.Flight == 0) continue;
+                    double progress = Math.Min(1, (now - marker.Started) / marker.Flight);
+                    var position = marker.From + (marker.Target - marker.From) * progress;
+                    position.Y -= 27 * Math.Sin(progress * Math.PI);
+                    MoveMarker(marker, position);
+                    if (progress == 1) marker.Flight = 0;
+                }
+            }
             else if (panel != null && panel.IsVisible && now >= dismiss) panel.Hide();
         }
 
@@ -77,9 +116,15 @@ namespace ShinxWidget
             dismiss = now + 2.8;
             title.Text = message;
             timer.Text = "";
-            box.IsEnabled = snack.IsEnabled = false;
-            if (boxMarker != null) boxMarker.Hide();
-            if (snackMarker != null) snackMarker.Hide();
+            box.IsEnabled = berry.IsEnabled = false;
+            ClearMarkers();
+        }
+
+        private void ClearMarkers()
+        {
+            foreach (var marker in markers.Values)
+                if (!marker.Window.Dispatcher.HasShutdownStarted) marker.Window.Close();
+            markers.Clear();
         }
 
         private void MakePanel()
@@ -95,11 +140,11 @@ namespace ShinxWidget
             title = new TextBlock { Foreground = Brushes.White, FontSize = 15, FontWeight = FontWeights.SemiBold };
             timer = new TextBlock { Foreground = Brushes.Gold, FontSize = 12, Height = 19, Margin = new Thickness(0, 3, 0, 7) };
             box = ToolButton("Drop a box", ChaseTool.Box);
-            snack = ToolButton("Toss a snack", ChaseTool.Snack);
-            snack.Margin = new Thickness(7, 0, 0, 0);
+            berry = ToolButton("Toss a berry", ChaseTool.Berry);
+            berry.Margin = new Thickness(7, 0, 0, 0);
             var buttons = new StackPanel { Orientation = Orientation.Horizontal };
             buttons.Children.Add(box);
-            buttons.Children.Add(snack);
+            buttons.Children.Add(berry);
             content.Children.Add(title);
             content.Children.Add(timer);
             content.Children.Add(buttons);
@@ -111,13 +156,32 @@ namespace ShinxWidget
         {
             var control = new Button
             {
-                Content = label, Padding = new Thickness(9, 5, 9, 5), Focusable = false,
+                Content = label, Padding = new Thickness(9, 5, 9, 5), Focusable = false, Template = ToolTemplate,
                 Background = new SolidColorBrush(Color.FromRgb(42, 60, 85)),
                 BorderBrush = new SolidColorBrush(Color.FromRgb(102, 133, 175)),
                 Foreground = Brushes.White, Cursor = System.Windows.Input.Cursors.Hand
             };
             control.Click += delegate { choose(tool); };
             return control;
+        }
+
+        private static ControlTemplate MakeToolTemplate()
+        {
+            var surface = new FrameworkElementFactory(typeof(Border));
+            surface.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+            surface.SetValue(Border.BorderThicknessProperty, new Thickness(1));
+            surface.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+            surface.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
+            surface.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Control.PaddingProperty));
+            var caption = new FrameworkElementFactory(typeof(ContentPresenter));
+            caption.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            caption.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            surface.AppendChild(caption);
+            var template = new ControlTemplate(typeof(Button)) { VisualTree = surface };
+            var coolingDown = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
+            coolingDown.Setters.Add(new Setter(UIElement.OpacityProperty, 0.6));
+            template.Triggers.Add(coolingDown);
+            return template;
         }
 
         private static Window MakeMarker(ChaseTool tool)
@@ -147,8 +211,7 @@ namespace ShinxWidget
         public void Dispose()
         {
             if (panel != null && !panel.Dispatcher.HasShutdownStarted) panel.Close();
-            if (boxMarker != null && !boxMarker.Dispatcher.HasShutdownStarted) boxMarker.Close();
-            if (snackMarker != null && !snackMarker.Dispatcher.HasShutdownStarted) snackMarker.Close();
+            ClearMarkers();
         }
 
         private sealed class MarkerArtwork : FrameworkElement

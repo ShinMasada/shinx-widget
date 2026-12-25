@@ -100,7 +100,7 @@
         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,16">
             <RadioButton x:Name="FocusTab" GroupName="SettingsPage" Style="{StaticResource TabChoice}" Content="Focus rules" IsChecked="True" />
             <RadioButton x:Name="PetTab" GroupName="SettingsPage" Style="{StaticResource TabChoice}" Content="Shinx behavior" />
-            <RadioButton x:Name="CodexTab" GroupName="SettingsPage" Style="{StaticResource TabChoice}" Content="Codex activity" />
+            <RadioButton x:Name="CodexTab" GroupName="SettingsPage" Style="{StaticResource TabChoice}" Content="AI activity" />
         </StackPanel>
         <Button DockPanel.Dock="Bottom" x:Name="ExitWidget" Content="Exit Shinx Widget" HorizontalAlignment="Right" Margin="0,10,0,0" />
         <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -109,7 +109,7 @@
                     <Border Background="#1A2A42" CornerRadius="10" Padding="13" Margin="0,0,0,16">
                         <StackPanel>
                             <TextBlock x:Name="FocusState" Style="{StaticResource Section}" />
-                            <TextBlock Style="{StaticResource Hint}" Text="Shinx checks the app or tab you’re using while focus is on." Margin="0,0,0,10" />
+                            <TextBlock x:Name="FocusDetail" Style="{StaticResource Hint}" Margin="0,0,0,10" />
                             <WrapPanel>
                                 <Button x:Name="FocusToggle" Background="#FFE08B" Foreground="#211A0A" BorderBrush="#FFE08B" MinWidth="92" />
                                 <Button x:Name="DemoButton" Content="Try a test window" Margin="8,0,0,0" />
@@ -126,7 +126,10 @@
                     <TextBlock Style="{StaticResource Hint}" Text="Enter one domain per line. Requires the Chrome or Edge extension." Margin="0,0,0,7" />
                     <TextBox x:Name="Sites" AcceptsReturn="True" Height="65" VerticalScrollBarVisibility="Auto"
                              AutomationProperties.Name="Website rules" />
-                    <CheckBox x:Name="TabChase" Content="Let me save distracting tabs with the chase game"
+                    <TextBlock x:Name="BrowserConnection" Style="{StaticResource Hint}" Margin="0,8,0,4" />
+                    <Button x:Name="ConnectBrowser" Content="Connect Chrome / Edge" HorizontalAlignment="Left" />
+                    <TextBlock x:Name="BrowserSetupNote" Style="{StaticResource Hint}" Margin="0,5,0,0" AutomationProperties.LiveSetting="Polite" />
+                    <CheckBox x:Name="TabChase" Content="Let me block Shinx when it chases apps or tabs"
                               Foreground="#EBF1FC" Margin="0,9,0,0" />
                     <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
                         <TextBlock Text="Wait (seconds)" VerticalAlignment="Center" Margin="0,0,8,0" />
@@ -176,8 +179,12 @@
                         </StackPanel>
                     </Border>
                     <CheckBox x:Name="PixelArt" Content="Use classic pixel art" Foreground="#EBF1FC" Margin="0,20,0,0" />
-                    <CheckBox x:Name="ShinyEncounters" Content="Allow shiny Pokémon in World (1 in 150 per wild visitor)"
+                    <CheckBox x:Name="ShinyEncounters" Content="Allow shiny Pokémon in World"
                               Foreground="#EBF1FC" Margin="0,12,0,0" />
+                    <StackPanel Orientation="Horizontal" Margin="0,7,0,0">
+                        <TextBlock Text="Shiny chance per wild visitor" VerticalAlignment="Center" Margin="0,0,9,0" />
+                        <ComboBox x:Name="ShinyRate" Width="102" AutomationProperties.Name="Shiny chance per wild visitor" />
+                    </StackPanel>
                     <TextBlock Style="{StaticResource Hint}" Text="Hover over Shinx for Feed, Play, Nap, and World. Drag Shinx to pick a new spot." Margin="0,14,0,0" />
                     <TextBlock x:Name="PetFeedback" Style="{StaticResource Hint}" Margin="0,9,0,0" AutomationProperties.LiveSetting="Polite" />
                 </StackPanel>
@@ -188,14 +195,16 @@
                             <TextBlock x:Name="ProgressState" Style="{StaticResource Hint}" />
                             <TextBlock x:Name="WeeklyState" Style="{StaticResource Hint}" Foreground="#FFE08B" Margin="0,0,0,5" />
                             <TextBlock x:Name="WeeklyDetail" Style="{StaticResource Hint}" Margin="0,0,0,7" />
-                            <TextBlock Style="{StaticResource Hint}" Text="Shinx reacts to activity from local Codex sessions in VS Code." Margin="0,0,0,12" />
+                            <TextBlock x:Name="ChatGptConnection" Style="{StaticResource Hint}" Margin="0,0,0,12" />
                             <WrapPanel>
                                 <Button x:Name="ConnectCodex" Content="Install Codex hooks" Background="#FFE08B" Foreground="#211A0A" BorderBrush="#FFE08B" />
+                                <Button x:Name="ConnectChatGpt" Content="Connect browser" Margin="8,0,0,0" />
                                 <Button x:Name="PreviewCodex" Content="Preview" Margin="8,0,0,0" />
                             </WrapPanel>
                         </StackPanel>
                     </Border>
                     <CheckBox x:Name="ShowCodex" Content="Show activity above Shinx" Foreground="#EBF1FC" />
+                    <CheckBox x:Name="ShowChatGpt" Content="Show ChatGPT.com replies" Foreground="#EBF1FC" Margin="0,10,0,0" />
                     <CheckBox x:Name="Celebrate" Content="Jump when a reply is ready" Foreground="#EBF1FC" Margin="0,10,0,0" />
                     <CheckBox x:Name="WeeklyUsage" Content="Show weekly Codex usage while working" Foreground="#EBF1FC" Margin="0,10,0,0" />
                     <CheckBox x:Name="CodexProgress" Content="Show elapsed time and completed plan steps" Foreground="#EBF1FC" Margin="0,10,0,0" />

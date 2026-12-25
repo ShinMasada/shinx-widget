@@ -19,13 +19,14 @@ namespace ShinxWidget
         internal readonly string Id, Name, Favorite, Greeting;
         internal readonly int Clearing;
         internal readonly EncounterRarity Rarity;
-        internal readonly bool IsShiny;
+        internal readonly bool IsShiny, OnWater;
         internal readonly Visitor ShinyForm;
         internal string Key { get { return IsShiny ? Id + "/shiny" : Id; } }
         internal string DisplayName { get { return IsShiny ? "Shiny " + Name : Name; } }
+        internal string DexNumber { get { return "#" + Id.TrimStart('0').PadLeft(3, '0'); } }
 
         internal Visitor(string id, string name, int clearing, string favorite, string greeting,
-            EncounterRarity rarity = EncounterRarity.Common, bool shiny = false)
+            EncounterRarity rarity = EncounterRarity.Common, bool shiny = false, bool onWater = false)
         {
             Id = id;
             Name = name;
@@ -34,7 +35,8 @@ namespace ShinxWidget
             Greeting = greeting;
             Rarity = rarity;
             IsShiny = shiny;
-            if (!shiny && clearing >= 0) ShinyForm = new Visitor(id, name, clearing, favorite, greeting, rarity, true);
+            OnWater = onWater;
+            if (!shiny && clearing >= 0) ShinyForm = new Visitor(id, name, clearing, favorite, greeting, rarity, true, onWater);
         }
     }
 
@@ -45,7 +47,8 @@ namespace ShinxWidget
             new Berry("chesto", "Chesto"), new Berry("rawst", "Rawst"), new Berry("aspear", "Aspear"),
             new Berry("lum", "Lum"), new Berry("sitrus", "Sitrus")
         };
-        internal static readonly string[] Clearings = { "Cloverbank", "Dewfall Grove", "Lantern Hollow" };
+        internal const int IslandClearing = 3;
+        internal static readonly string[] Clearings = { "Cloverbank", "Dewfall Grove", "Lantern Hollow", "Tideglass Island" };
         internal static readonly Visitor Lead = new Visitor("0403", "Shinx", -1, "oran", "Shinx trots over to greet you.");
         internal static readonly Visitor[] Visitors = {
             new Visitor("0001", "Bulbasaur", 0, "rawst", "Bulbasaur stretches in a patch of sunlight."),
@@ -99,6 +102,42 @@ namespace ShinxWidget
             new Visitor("0385", "Jirachi", 2, "sitrus", "Jirachi drifts toward the firelight.", EncounterRarity.Mythical),
             new Visitor("0243", "Raikou", 2, "lum", "Raikou pads quietly into the hollow.", EncounterRarity.Legendary),
             new Visitor("0250", "Ho-Oh", 2, "cheri", "Ho-Oh folds its wings as it lands.", EncounterRarity.Legendary),
+            new Visitor("0007", "Squirtle", 0, "oran", "Squirtle kicks up a little splash."),
+            new Visitor("0039", "Jigglypuff", 0, "pecha", "Jigglypuff hums by the path."),
+            new Visitor("0016", "Pidgey", 0, "chesto", "Pidgey preens in the grass."),
+            new Visitor("0187", "Hoppip", 0, "aspear", "Hoppip bobs on a warm breeze."),
+            new Visitor("0399", "Bidoof", 0, "rawst", "Bidoof looks up from a twig."),
+            new Visitor("0009", "Blastoise", 0, "sitrus", "Blastoise takes a break beside the bank.", EncounterRarity.Rare),
+            new Visitor("0012", "Butterfree", 1, "pecha", "Butterfree hovers over the flowers."),
+            new Visitor("0046", "Paras", 1, "chesto", "Paras scuttles through the moss."),
+            new Visitor("0048", "Venonat", 1, "lum", "Venonat peeks out beneath a fern."),
+            new Visitor("0167", "Spinarak", 1, "cheri", "Spinarak drops from a leafy branch."),
+            new Visitor("0273", "Seedot", 1, "oran", "Seedot rocks gently in the shade."),
+            new Visitor("0286", "Breloom", 1, "rawst", "Breloom stretches beside a fallen log.", EncounterRarity.Uncommon),
+            new Visitor("0027", "Sandshrew", 2, "oran", "Sandshrew brushes dust off its claws."),
+            new Visitor("0041", "Zubat", 2, "chesto", "Zubat flutters past the firelight."),
+            new Visitor("0104", "Cubone", 2, "sitrus", "Cubone sits on a warm rock."),
+            new Visitor("0228", "Houndour", 2, "cheri", "Houndour sniffs the breeze."),
+            new Visitor("0303", "Mawile", 2, "pecha", "Mawile steps out from the rocks.", EncounterRarity.Uncommon),
+            new Visitor("0244", "Entei", 2, "lum", "Entei rests in the warmth of the hollow.", EncounterRarity.Legendary),
+            new Visitor("0129", "Magikarp", IslandClearing, "oran", "Magikarp splashes in the shallows.", onWater: true),
+            new Visitor("0130", "Gyarados", IslandClearing, "sitrus", "Gyarados circles the reef.", EncounterRarity.Rare, onWater: true),
+            new Visitor("0116", "Horsea", IslandClearing, "pecha", "Horsea blows a bubble.", onWater: true),
+            new Visitor("0117", "Seadra", IslandClearing, "aspear", "Seadra peeks out from the reef.", EncounterRarity.Uncommon, onWater: true),
+            new Visitor("0230", "Kingdra", IslandClearing, "lum", "Kingdra glides along the reef.", EncounterRarity.Rare, onWater: true),
+            new Visitor("0120", "Staryu", IslandClearing, "sitrus", "Staryu twinkles beside a tide pool."),
+            new Visitor("0098", "Krabby", IslandClearing, "cheri", "Krabby scuttles along the wet sand."),
+            new Visitor("0099", "Kingler", IslandClearing, "oran", "Kingler taps a shell with its claw.", EncounterRarity.Uncommon),
+            new Visitor("0131", "Lapras", IslandClearing, "aspear", "Lapras sings softly out in the lagoon.", EncounterRarity.Rare, onWater: true),
+            new Visitor("0090", "Shellder", IslandClearing, "chesto", "Shellder peeks out from its shell.", onWater: true),
+            new Visitor("0072", "Tentacool", IslandClearing, "rawst", "Tentacool drifts through the shallows.", onWater: true),
+            new Visitor("0222", "Corsola", IslandClearing, "pecha", "Corsola wobbles on a rocky ledge.", onWater: true),
+            new Visitor("0278", "Wingull", IslandClearing, "oran", "Wingull floats above the beach."),
+            new Visitor("0279", "Pelipper", IslandClearing, "rawst", "Pelipper lands with its bill tucked in.", EncounterRarity.Uncommon),
+            new Visitor("0320", "Wailmer", IslandClearing, "sitrus", "Wailmer blows a spritz of seawater.", EncounterRarity.Uncommon, onWater: true),
+            new Visitor("0363", "Spheal", IslandClearing, "aspear", "Spheal rolls down a patch of wet sand."),
+            new Visitor("0418", "Buizel", IslandClearing, "cheri", "Buizel spins its tail in the breeze."),
+            new Visitor("0382", "Kyogre", IslandClearing, "lum", "Kyogre glides quietly past the reef.", EncounterRarity.Legendary, onWater: true),
         };
 
         private static readonly Dictionary<string, Visitor> Forms = Visitors.SelectMany(visitor => new[] { visitor, visitor.ShinyForm })
@@ -111,25 +150,28 @@ namespace ShinxWidget
         }
 
         internal static List<Visitor> Encounter(int clearing, int capacity, Random random, Predicate<Visitor> isFriend,
-            Visitor invited, bool allowShiny, Visitor away)
+            Visitor invited, int shinyDenominator, Visitor away)
         {
             var arrived = new List<Visitor>();
             var locals = Visitors.Where(entry => entry.Clearing == clearing && (away == null || entry.Id != away.Id)).ToList();
-            if (invited != null && locals.RemoveAll(entry => entry.Id == invited.Id) > 0) arrived.Add(invited);
-            var friends = locals.SelectMany(entry => new[] { entry, entry.ShinyForm }).Where(entry => isFriend(entry)).ToList();
+            if (invited != null && invited != away && invited.Clearing == clearing && capacity > 0)
+            {
+                arrived.Add(invited);
+                locals.RemoveAll(entry => entry.Id == invited.Id);
+            }
+            var friends = locals.Where(entry => isFriend(entry)).ToList();
             while (friends.Count > 0 && arrived.Count < Math.Min(2, capacity))
             {
                 var friend = Draw(friends, random, false);
-                arrived.Add(friend);
-                friends.RemoveAll(entry => entry.Id == friend.Id);
-                locals.RemoveAll(entry => entry.Id == friend.Id);
+                arrived.Add(RollForm(friend, random, shinyDenominator));
+                locals.Remove(friend);
             }
             var wild = locals.Where(entry => !isFriend(entry)).ToList();
             while (arrived.Count < capacity && locals.Count > 0)
             {
                 var visitor = wild.Count > 0 ? Draw(wild, random, true) : Draw(locals, random, true);
                 locals.Remove(visitor);
-                arrived.Add(allowShiny && random.Next(150) == 0 ? visitor.ShinyForm : visitor);
+                arrived.Add(RollForm(visitor, random, shinyDenominator));
             }
             for (int i = arrived.Count - 1; i > 0; i--)
             {
@@ -139,6 +181,11 @@ namespace ShinxWidget
                 arrived[slot] = visitor;
             }
             return arrived;
+        }
+
+        private static Visitor RollForm(Visitor visitor, Random random, int shinyDenominator)
+        {
+            return shinyDenominator > 0 && random.Next(shinyDenominator) == 0 ? visitor.ShinyForm : visitor;
         }
 
         private static Visitor Draw(List<Visitor> pool, Random random, bool weighted)

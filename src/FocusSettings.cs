@@ -24,6 +24,7 @@ namespace ShinxWidget
         private static readonly Regex HostPattern = new Regex(
             @"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        internal static readonly int[] ShinyRates = { 10, 20, 150, 256, 512 };
 
         public string[] Apps { get; set; }
         public string[] Sites { get; set; }
@@ -31,6 +32,7 @@ namespace ShinxWidget
         public bool Sound { get; set; }
         public string Behavior { get; set; }
         public bool ShowCodex { get; set; }
+        public bool ShowChatGpt { get; set; }
         public bool Celebrate { get; set; }
         public bool ClassicArt { get; set; }
         public bool WeeklyUsage { get; set; }
@@ -42,6 +44,7 @@ namespace ShinxWidget
         public int? RoamCenterY { get; set; }
         public bool CodexProgress { get; set; }
         public bool ShinyEncounters { get; set; }
+        public int ShinyDenominator { get; set; }
 
         internal PetMode Mode
         {
@@ -61,6 +64,7 @@ namespace ShinxWidget
             Sound = true;
             Behavior = PetMode.Automatic.ToString();
             ShowCodex = true;
+            ShowChatGpt = true;
             Celebrate = true;
             ClassicArt = true;
             WeeklyUsage = true;
@@ -68,6 +72,7 @@ namespace ShinxWidget
             RoamHeight = 90;
             CodexProgress = true;
             ShinyEncounters = true;
+            ShinyDenominator = 150;
         }
 
         internal static FocusSettings Load()
@@ -84,6 +89,7 @@ namespace ShinxWidget
                         saved.DelaySeconds = Math.Max(2, Math.Min(60, saved.DelaySeconds));
                         saved.RoamWidth = Math.Max(24, Math.Min(4000, saved.RoamWidth));
                         saved.RoamHeight = Math.Max(24, Math.Min(2400, saved.RoamHeight));
+                        if (!ShinyRates.Contains(saved.ShinyDenominator)) saved.ShinyDenominator = 150;
                         return saved;
                     }
                 }
@@ -118,9 +124,21 @@ namespace ShinxWidget
                 !SystemApps.Contains(name, StringComparer.OrdinalIgnoreCase);
         }
 
+        internal static bool IsSupportedBrowser(string name)
+        {
+            return String.Equals(name, "chrome", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(name, "msedge", StringComparison.OrdinalIgnoreCase);
+        }
+
         internal static string NormalizeApp(string text)
         {
             text = text.Trim();
+            if (text.Length >= 2 && text[0] == '"' && text[text.Length - 1] == '"') text = text.Substring(1, text.Length - 2);
+            if (text.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                try { if (Path.IsPathRooted(text)) text = Path.GetFileName(text); }
+                catch (ArgumentException) { return null; }
+            }
             if (text.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                 text = text.Substring(0, text.Length - 4);
             return text.Length > 0 && text.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 ? text : null;

@@ -331,7 +331,7 @@ namespace ShinxWidget
                 .OrderByDescending(file => file.LastWriteTimeUtc).Take(6);
         }
 
-        private static string FindTranscript(string session, string transcript)
+        internal static string FindTranscript(string session, string transcript)
         {
             if (String.IsNullOrEmpty(session) || session.Length > 128 ||
                 session.Any(c => !Char.IsLetterOrDigit(c) && c != '-' && c != '_')) return null;

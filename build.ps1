@@ -31,7 +31,7 @@ $options = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/warna
     "/out:$temporary", "/win32manifest:$manifest", "/resource:$settings,ShinxWidget.Settings.xaml",
     "/resource:$world,ShinxWidget.World.xaml")
 $assets = @('AnimData.xml', 'Idle-Anim.png', 'Walk-Anim.png', 'Attack-Anim.png',
-    'Sit-Anim.png', 'Sleep-Anim.png', 'Eat-Anim.png', 'Pose-Anim.png', 'Awake-Art.png', 'Rest-Art.png', 'Sleep-Art.png',
+    'Sit-Anim.png', 'Sleep-Anim.png', 'Eat-Anim.png', 'Pose-Anim.png', 'Awake-Art.png', 'Rest-Art.png', 'Sleep-Art.png', 'Settings-Portrait.png',
     'shinx.wav') | ForEach-Object {
         '/resource:' + (Join-Path $PSScriptRoot "assets\$_") + ",ShinxWidget.Assets.$_"
     }

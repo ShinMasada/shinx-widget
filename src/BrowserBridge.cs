@@ -23,7 +23,7 @@ namespace ShinxWidget
         internal bool IsSame(BrowserTab other)
         {
             return other != null && Pipe == other.Pipe && Token == other.Token &&
-                TabId == other.TabId && WindowId == other.WindowId;
+                TabId == other.TabId && WindowId == other.WindowId && Foreground.IsSame(other.Foreground) && Host == other.Host;
         }
     }
 
@@ -35,7 +35,15 @@ namespace ShinxWidget
         private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
         private readonly ConcurrentDictionary<NamedPipeServerStream, BrowserTab> tabs =
             new ConcurrentDictionary<NamedPipeServerStream, BrowserTab>();
+        private readonly ConcurrentDictionary<NamedPipeServerStream, string> browsers =
+            new ConcurrentDictionary<NamedPipeServerStream, string>();
+        private readonly ConcurrentDictionary<NamedPipeServerStream, string> inactiveReasons =
+            new ConcurrentDictionary<NamedPipeServerStream, string>();
         internal readonly ConcurrentQueue<CodexUpdate> CodexUpdates = new ConcurrentQueue<CodexUpdate>();
+        internal readonly ConcurrentQueue<ChatGptUpdate> ChatGptUpdates = new ConcurrentQueue<ChatGptUpdate>();
+        private readonly ConcurrentDictionary<NamedPipeServerStream, byte> chatGptConnections =
+            new ConcurrentDictionary<NamedPipeServerStream, byte>();
+        internal bool ChatGptConnected { get { return !chatGptConnections.IsEmpty; } }
         private readonly object listenerLock = new object();
         private NamedPipeServerStream listener;
         private volatile bool disposed;
@@ -47,13 +55,26 @@ namespace ShinxWidget
 
         internal BrowserTab ActiveTab(string browser, NativeWindow foreground)
         {
-            var matches = tabs.Values.Where(tab => tab.Browser == browser && tab.Foreground.IsSame(foreground)).Take(2).ToArray();
+            var matches = tabs.Values.Where(tab => String.Equals(tab.Browser, browser, StringComparison.OrdinalIgnoreCase) &&
+                tab.Foreground.IsSame(foreground)).Take(2).ToArray();
             return matches.Length == 1 ? matches[0] : null;
+        }
+
+        internal string Status
+        {
+            get
+            {
+                var connected = browsers.Values.Distinct().OrderBy(name => name)
+                    .Select(name => name == "chrome" ? "Chrome" : "Edge").ToArray();
+                if (connected.Length == 0) return "Browser extension isn’t connected. Click its toolbar icon in Chrome or Edge.";
+                string note = "Connected to " + String.Join(" and ", connected) + ".";
+                return inactiveReasons.Values.Contains("pinned") ? note + " The active tab is pinned." : note;
+            }
         }
 
         internal void RequestClose(BrowserTab tab)
         {
-            var deadline = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 500;
+            var deadline = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 1500;
             Task.Run(delegate
             {
                 BrowserTab current;
@@ -121,6 +142,33 @@ namespace ShinxWidget
                         CodexUpdates.Enqueue(codex);
                         return;
                     }
+                    object role, browser, reason;
+                    if (CodexUpdate.Read(data, "type") == "chatgpt")
+                    {
+                        var update = ChatGptUpdate.FromPipe(data, stream);
+                        if (update != null && chatGptConnections.ContainsKey(stream)) ChatGptUpdates.Enqueue(update);
+                        continue;
+                    }
+                    if (data != null && data.TryGetValue("type", out role) && data.TryGetValue("browser", out browser) &&
+                        (Equals(browser, "chrome") || Equals(browser, "msedge")))
+                    {
+                        browsers[stream] = (string)browser;
+                        if (Equals(role, "inactive") && data.TryGetValue("reason", out reason) && Equals(reason, "pinned"))
+                            inactiveReasons[stream] = "pinned";
+                        else
+                        {
+                            string removedReason;
+                            inactiveReasons.TryRemove(stream, out removedReason);
+                        }
+                        if (Equals(role, "hello"))
+                        {
+                            object supportsChatGpt;
+                            if (data.TryGetValue("chatgpt", out supportsChatGpt) && Equals(supportsChatGpt, true) &&
+                                chatGptConnections.TryAdd(stream, 0))
+                                WriteFrame(stream, Utf8.GetBytes("{\"type\":\"chatgpt-supported\"}"));
+                            continue;
+                        }
+                    }
                     BrowserTab candidate = data != null ? ReadTab(data, stream) : null;
                     if (candidate != null)
                         tabs[stream] = candidate;
@@ -139,6 +187,12 @@ namespace ShinxWidget
             {
                 BrowserTab removed;
                 tabs.TryRemove(stream, out removed);
+                string name;
+                browsers.TryRemove(stream, out name);
+                inactiveReasons.TryRemove(stream, out name);
+                byte removedConnection;
+                if (chatGptConnections.TryRemove(stream, out removedConnection))
+                    ChatGptUpdates.Enqueue(new ChatGptUpdate { Connection = stream });
                 stream.Dispose();
             }
         }
@@ -155,7 +209,8 @@ namespace ShinxWidget
                 return null;
             var domain = FocusSettings.NormalizeHost(host as string);
             var foreground = WindowsApi.Foreground();
-            if (domain == null || WindowsApi.ProcessName(foreground.ProcessId) != (string)browser) return null;
+            if (domain == null || !String.Equals(WindowsApi.ProcessName(foreground.ProcessId), (string)browser,
+                StringComparison.OrdinalIgnoreCase)) return null;
             return new BrowserTab
             {
                 Browser = (string)browser, Host = domain, Token = (string)token, TabId = (int)tabId,
@@ -239,6 +294,7 @@ namespace ShinxWidget
                 if (listener != null) listener.Dispose();
             }
             foreach (var stream in tabs.Keys) stream.Dispose();
+            foreach (var stream in browsers.Keys) stream.Dispose();
         }
     }
 }
