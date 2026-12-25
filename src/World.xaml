@@ -209,8 +209,8 @@
                     BorderThickness="1" CornerRadius="12" Padding="16">
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,13">
-                        <TextBlock Text="Pokédex" Foreground="{StaticResource Paper}" FontSize="23" FontWeight="Bold" />
-                        <TextBlock Style="{StaticResource Hint}" Text="The friends you’ve made in the meadow." Margin="0,3,0,0" />
+                        <TextBlock x:Name="DexHeading" Text="Pokédex" Foreground="{StaticResource Paper}" FontSize="23" FontWeight="Bold" />
+                        <TextBlock x:Name="DexHint" Style="{StaticResource Hint}" Text="The friends you’ve made in the meadow." Margin="0,3,0,0" />
                     </StackPanel>
                     <ScrollViewer VerticalScrollBarVisibility="Auto">
                         <WrapPanel x:Name="DexEntries" />

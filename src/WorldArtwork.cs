@@ -15,7 +15,7 @@ namespace ShinxWidget
         internal int Width { get { return frames[0, 0].PixelWidth; } }
         internal int Height { get { return frames[0, 0].PixelHeight; } }
 
-        internal WorldClip(string prefix, XElement data, string name)
+        internal WorldClip(string prefix, XElement data, string name, bool firstFrameOnly = false)
         {
             var animation = data.Elements("Anim").First(item => (string)item.Element("Name") == name);
             int width = (int)animation.Element("FrameWidth"), height = (int)animation.Element("FrameHeight");
@@ -23,10 +23,10 @@ namespace ShinxWidget
             var sheet = SpriteClip.LoadImage(prefix + name + "-Anim.png");
             var bitmap = new FormatConvertedBitmap(sheet, PixelFormats.Bgra32, null, 0);
             int columns = durations.Length, rows = sheet.PixelHeight / height;
-            frames = new BitmapSource[rows, columns];
-            ends = new double[columns];
+            frames = new BitmapSource[firstFrameOnly ? 1 : rows, firstFrameOnly ? 1 : columns];
+            ends = new double[frames.GetLength(1)];
             double elapsed = 0;
-            for (int i = 0; i < columns; i++) ends[i] = elapsed += Math.Max(1, durations[i]) / 60.0;
+            for (int i = 0; i < ends.Length; i++) ends[i] = elapsed += Math.Max(1, durations[i]) / 60.0;
 
             var pixels = new int[sheet.PixelWidth * sheet.PixelHeight];
             bitmap.CopyPixels(pixels, sheet.PixelWidth * 4, 0);
@@ -46,9 +46,9 @@ namespace ShinxWidget
             top = Math.Max(0, top - 1);
             right = Math.Min(width - 1, right + 1);
             bottom = Math.Min(height - 1, bottom + 1);
-            for (int row = 0; row < rows; row++)
+            for (int row = 0; row < frames.GetLength(0); row++)
             {
-                for (int column = 0; column < columns; column++)
+                for (int column = 0; column < frames.GetLength(1); column++)
                 {
                     var crop = new CroppedBitmap(sheet, new Int32Rect(column * width + left, row * height + top,
                         right - left + 1, bottom - top + 1));
@@ -70,6 +70,7 @@ namespace ShinxWidget
     internal static class WorldArtwork
     {
         private static readonly Dictionary<string, BitmapSource> berries = new Dictionary<string, BitmapSource>();
+        private static readonly Dictionary<string, BitmapSource> portraits = new Dictionary<string, BitmapSource>();
         private static readonly Dictionary<string, WorldClip[]> visitors = new Dictionary<string, WorldClip[]>();
 
         internal static BitmapSource Berry(string id)
@@ -85,21 +86,40 @@ namespace ShinxWidget
 
         internal static BitmapSource Portrait(Visitor visitor)
         {
-            return Clips(visitor)[0].At(0, 0);
+            WorldClip[] clips;
+            if (visitors.TryGetValue(visitor.Key, out clips)) return clips[0].At(0, 0);
+            BitmapSource picture;
+            if (!portraits.TryGetValue(visitor.Key, out picture))
+            {
+                string prefix = AssetPrefix(visitor);
+                picture = new WorldClip(prefix, AnimationData(prefix), "Idle", firstFrameOnly: true).At(0, 0);
+                portraits.Add(visitor.Key, picture);
+            }
+            return picture;
         }
 
         internal static WorldClip[] Clips(Visitor visitor)
         {
             WorldClip[] clips;
             if (visitors.TryGetValue(visitor.Key, out clips)) return clips;
-            string prefix = visitor == WorldCatalog.Lead ? "" : "World." + visitor.Id + (visitor.IsShiny ? ".shiny." : ".");
-            XElement data;
-            using (var file = SpriteClip.OpenAsset(prefix + "AnimData.xml"))
-                data = XDocument.Load(file).Root.Element("Anims");
+            string prefix = AssetPrefix(visitor);
+            var data = AnimationData(prefix);
             clips = new[] { new WorldClip(prefix, data, "Idle"), new WorldClip(prefix, data, "Walk"),
                 new WorldClip(prefix, data, "Sleep") };
             visitors.Add(visitor.Key, clips);
+            portraits.Remove(visitor.Key);
             return clips;
+        }
+
+        private static string AssetPrefix(Visitor visitor)
+        {
+            return visitor == WorldCatalog.Lead ? "" : "World." + visitor.Id + (visitor.IsShiny ? ".shiny." : ".");
+        }
+
+        private static XElement AnimationData(string prefix)
+        {
+            using (var file = SpriteClip.OpenAsset(prefix + "AnimData.xml"))
+                return XDocument.Load(file).Root.Element("Anims");
         }
 
     }

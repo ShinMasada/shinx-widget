@@ -7,7 +7,7 @@ using System.Web.Script.Serialization;
 
 namespace ShinxWidget
 {
-    internal enum PetMode { Automatic, Rest, Sleep }
+    internal enum PetMode { Automatic, Rest, Sleep, FollowMouse }
 
     internal sealed class FocusSettings
     {
@@ -31,6 +31,7 @@ namespace ShinxWidget
         public int DelaySeconds { get; set; }
         public bool Sound { get; set; }
         public string Behavior { get; set; }
+        public bool ResumeMouseFollowing { get; set; }
         public bool ShowCodex { get; set; }
         public bool ShowChatGpt { get; set; }
         public bool Celebrate { get; set; }

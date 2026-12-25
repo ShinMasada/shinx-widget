@@ -100,6 +100,7 @@ namespace ShinxWidget
             focus = new FocusController(pet, bridge, settings, world);
             pet.SettingsRequested += ShowSettings;
             pet.StayInPlaceRequested += ToggleStayInPlace;
+            pet.FollowMouseRequested += delegate { SetPetMode(PetMode.FollowMouse); };
             pet.WorldRequested += ShowWorld;
             focus.StatusChanged += UpdateStatusLabels;
 
@@ -185,14 +186,17 @@ namespace ShinxWidget
 
         private void ToggleStayInPlace()
         {
-            SetPetMode(focus.Settings.Mode == PetMode.Rest ? PetMode.Automatic : PetMode.Rest);
+            var unlockedMode = focus.Settings.ResumeMouseFollowing ? PetMode.FollowMouse : PetMode.Automatic;
+            SetPetMode(focus.Settings.Mode == PetMode.Rest ? unlockedMode : PetMode.Rest);
         }
 
         private void SetPetMode(PetMode mode)
         {
-            if (focus.Settings.Mode == mode) return;
+            var previousMode = focus.Settings.Mode;
+            if (previousMode == mode) return;
             var settings = focus.Settings.Copy();
             settings.Behavior = mode.ToString();
+            settings.ResumeMouseFollowing = mode == PetMode.Rest && previousMode == PetMode.FollowMouse;
             var feedback = settingsWindow == null ? null : Setting<TextBlock>("PetFeedback");
             SaveSettings(settings, feedback, focus.UpdatePetSettings);
             UpdateStayInPlace();
@@ -201,7 +205,7 @@ namespace ShinxWidget
         private void UpdateStayInPlace()
         {
             bool locked = focus.Settings.Mode == PetMode.Rest;
-            trayStay.Text = locked ? "Let Shinx roam" : "Stay in place";
+            trayStay.Text = locked ? (focus.Settings.ResumeMouseFollowing ? "Resume following mouse" : "Let Shinx roam") : "Stay in place";
             petStay.Header = trayStay.Text;
             if (settingsWindow != null) Setting<RadioButton>(focus.Settings.Mode.ToString()).IsChecked = true;
         }
@@ -387,6 +391,7 @@ namespace ShinxWidget
             Setting<Button>("WalkNow").Click += delegate { focus.WalkNow(); };
             Setting<Button>("BringBack").Click += delegate { BringBack(); };
             Setting<Button>("OpenWorld").Click += delegate { ShowWorld(); };
+            Setting<Button>("OpenAdminDex").Click += delegate { OpenWorld(adminDex: true); };
             SetUpRoaming(feedback);
         }
 
@@ -436,12 +441,17 @@ namespace ShinxWidget
 
         private void ShowWorld()
         {
+            OpenWorld(adminDex: false);
+        }
+
+        private void OpenWorld(bool adminDex)
+        {
             if (meadow == null)
             {
                 meadow = new WorldWindow(world, focus);
                 meadow.Closed += delegate { meadow = null; };
             }
-            meadow.Show();
+            meadow.Show(adminDex);
         }
 
         private void SetUpCodexPage()

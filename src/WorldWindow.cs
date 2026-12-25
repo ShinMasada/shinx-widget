@@ -18,6 +18,8 @@ namespace ShinxWidget
 {
     internal sealed class WorldWindow
     {
+        private enum WorldPage { Explore, Dex, AdminDex }
+
         private sealed class Actor
         {
             internal Visitor Visitor;
@@ -101,7 +103,8 @@ namespace ShinxWidget
         private Visitor selected = WorldCatalog.Lead;
         private Visitor desktopFriend;
         private int clearing;
-        private bool dexOpen, rebuildingPouch;
+        private WorldPage page;
+        private bool rebuildingPouch;
         private string berry = "oran";
         private Actor lead;
         private int pendingBush = -1;
@@ -144,8 +147,8 @@ namespace ShinxWidget
             var names = Part<CheckBox>("ShowPokemonNames");
             names.IsChecked = state.ShowPokemonNames;
             names.Click += delegate { SetNames(names); };
-            Part<Button>("Explore").Click += delegate { ShowDex(false); };
-            Part<Button>("Dex").Click += delegate { ShowDex(true); };
+            Part<Button>("Explore").Click += delegate { ShowPage(WorldPage.Explore); };
+            Part<Button>("Dex").Click += delegate { ShowPage(WorldPage.Dex); };
             Part<Button>("Gift").Click += delegate { Gift(); };
             Part<Button>("BringFriend").Click += delegate { ChangeDesktopFriend(selected); };
             Part<Button>("ReturnFriend").Click += delegate { ChangeDesktopFriend(null); };
@@ -174,8 +177,10 @@ namespace ShinxWidget
             Part<Button>("ConfirmReroll").Click += delegate { Reroll(true); };
             window.PreviewKeyDown += delegate(object sender, System.Windows.Input.KeyEventArgs e)
             {
-                if (e.Key != System.Windows.Input.Key.Escape || Part<Grid>("RerollWarning").Visibility != Visibility.Visible) return;
-                CloseRerollWarning();
+                if (e.Key != System.Windows.Input.Key.Escape) return;
+                if (Part<Grid>("RerollWarning").Visibility == Visibility.Visible) CloseRerollWarning();
+                else if (page == WorldPage.AdminDex) ShowPage(WorldPage.Explore);
+                else return;
                 e.Handled = true;
             };
 
@@ -189,13 +194,19 @@ namespace ShinxWidget
                 if (Closed != null) Closed();
             };
             Enter(0);
-            ShowDex(false);
+            ShowPage(WorldPage.Explore);
             Refresh();
             timer.Start();
         }
 
-        internal void Show()
+        internal void Show(bool adminDex)
         {
+            if (adminDex)
+            {
+                if (Part<Grid>("RerollWarning").Visibility == Visibility.Visible) CloseRerollWarning();
+                ShowPage(WorldPage.AdminDex);
+            }
+            else if (page == WorldPage.AdminDex) ShowPage(WorldPage.Explore);
             if (!window.IsVisible) window.Show();
             if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
             window.Activate();
@@ -542,7 +553,7 @@ namespace ShinxWidget
             desktopFriend = current;
             if (current != null)
             {
-                var leaving = actors.FirstOrDefault(actor => actor.Visitor == current);
+                var leaving = actors.FirstOrDefault(actor => actor.Visitor.Id == current.Id);
                 if (leaving != null)
                 {
                     Wake(leaving);
@@ -551,12 +562,18 @@ namespace ShinxWidget
                         map.Children.Remove(flight.Image);
                         flights.Remove(flight);
                     }
+                    foreach (var friendship in friendships.Where(item => item.Friend == leaving).ToArray())
+                    {
+                        map.Children.Remove(friendship.Effect);
+                        friendships.Remove(friendship);
+                    }
                     map.Children.Remove(leaving.Button);
                     actors.Remove(leaving);
                     if (selected == leaving.Visitor) Select(WorldCatalog.Lead);
                 }
             }
-            if (returned != null && returned.Clearing == clearing && !actors.Any(actor => actor.Visitor == returned))
+            if (returned != null && IsFriend(returned) && returned.Clearing == clearing &&
+                (current == null || returned.Id != current.Id) && !actors.Any(actor => actor.Visitor.Id == returned.Id))
             {
                 AddActor(returned);
             }
@@ -661,20 +678,24 @@ namespace ShinxWidget
                 actor.FriendBadge.Visibility = IsFriend(actor.Visitor) ? Visibility.Visible : Visibility.Hidden;
             ApplyNames();
             UpdateVisitor();
-            if (dexOpen) FillDex();
+            if (page != WorldPage.Explore) FillDex();
         }
 
-        private void ShowDex(bool open)
+        private void ShowPage(WorldPage next)
         {
-            dexOpen = open;
+            page = next;
+            bool open = page != WorldPage.Explore;
             Part<Grid>("Explorer").Visibility = open ? Visibility.Collapsed : Visibility.Visible;
             Part<Border>("DexPage").Visibility = open ? Visibility.Visible : Visibility.Collapsed;
             Highlight(Part<Button>("Explore"), !open);
-            Highlight(Part<Button>("Dex"), open);
+            Highlight(Part<Button>("Dex"), page == WorldPage.Dex);
             if (open)
             {
+                bool admin = page == WorldPage.AdminDex;
+                Part<TextBlock>("DexHeading").Text = admin ? "Admin Pokédex" : "Pokédex";
+                Part<TextBlock>("DexHint").Text = admin ? "Choose a form to invite to your desktop." : "The friends you’ve made in the meadow.";
                 FillDex();
-                Status("Offer favorite berries to build friendship faster.");
+                Status(admin ? "" : "Offer favorite berries to build friendship faster.");
             }
             else
                 Status("Click a Pokémon to meet it. Click a berry bush to send Shinx over.");
@@ -684,36 +705,75 @@ namespace ShinxWidget
         {
             var entries = Part<WrapPanel>("DexEntries");
             entries.Children.Clear();
+            bool admin = page == WorldPage.AdminDex;
             foreach (var visitor in WorldCatalog.Visitors.Concat(new[] { WorldCatalog.Lead })
                 .OrderBy(entry => entry.Id, StringComparer.Ordinal))
             {
                 bool companion = visitor == WorldCatalog.Lead;
-                bool standard = companion || IsFriend(visitor);
-                bool shiny = !companion && IsFriend(visitor.ShinyForm);
+                bool standard = admin || companion || IsFriend(visitor);
+                bool shiny = !companion && (admin || IsFriend(visitor.ShinyForm));
                 bool known = standard || shiny;
                 var card = new StackPanel { Width = 118, Height = 141 };
-                var picture = new Border { Width = 54, Height = 49, CornerRadius = new CornerRadius(9),
-                    Background = known ? Color("#2E5044") : Color("#273937"), Margin = new Thickness(0, 0, 0, 5) };
-                if (known)
-                {
-                    var sprite = new Image { Source = WorldArtwork.Portrait(standard ? visitor : visitor.ShinyForm), Width = 39, Height = 35 };
-                    RenderOptions.SetBitmapScalingMode(sprite, BitmapScalingMode.NearestNeighbor);
-                    picture.Child = sprite;
-                }
-                else
-                    picture.Child = new TextBlock { Text = "?", FontSize = 24, Foreground = Ink("Muted"),
-                        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-                card.Children.Add(picture);
+                if (!admin || companion) card.Children.Add(DexPicture(standard ? visitor : (shiny ? visitor.ShinyForm : null)));
                 card.Children.Add(DexText(visitor.DexNumber, known ? Ink("Gold") : Ink("Muted"), 10));
                 card.Children.Add(DexText(known ? visitor.Name : "???", Ink("Paper"), 13));
                 card.Children.Add(DexText(companion ? "Companion" :
                     WorldCatalog.Clearings[visitor.Clearing], Ink("Muted"), 10));
-                if (standard) card.Children.Add(DexVisit(visitor, companion ? "Visit Shinx" : "Standard friend"));
-                if (shiny) card.Children.Add(DexVisit(visitor.ShinyForm, "✦ Shiny friend"));
+                if (admin && !companion)
+                {
+                    var forms = new UniformGrid { Columns = 2, Margin = new Thickness(0, 5, 0, 0) };
+                    forms.Children.Add(AdminDexForm(visitor, "Standard"));
+                    forms.Children.Add(AdminDexForm(visitor.ShinyForm, "✦ Shiny"));
+                    card.Children.Add(forms);
+                }
+                else
+                {
+                    if (standard) card.Children.Add(DexVisit(visitor, companion ? "Visit Shinx" : "Standard friend"));
+                    if (shiny) card.Children.Add(DexVisit(visitor.ShinyForm, "✦ Shiny friend"));
+                }
                 entries.Children.Add(new Border { Background = known ? Color("#294439") : Color("#213330"), BorderBrush = Ink("Edge"),
                     BorderThickness = new Thickness(1), Padding = new Thickness(7, 7, 7, 3),
                     CornerRadius = new CornerRadius(7), Margin = new Thickness(0, 0, 8, 9), Child = card });
             }
+        }
+
+        private Border DexPicture(Visitor visitor)
+        {
+            var picture = new Border { Width = 54, Height = 49, CornerRadius = new CornerRadius(9),
+                Background = visitor == null ? Color("#273937") : Color("#2E5044"), Margin = new Thickness(0, 0, 0, 5) };
+            if (visitor == null)
+                picture.Child = new TextBlock { Text = "?", FontSize = 24, Foreground = Ink("Muted"),
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            else
+            {
+                var sprite = new Image { Source = WorldArtwork.Portrait(visitor), Width = 39, Height = 35 };
+                RenderOptions.SetBitmapScalingMode(sprite, BitmapScalingMode.NearestNeighbor);
+                picture.Child = sprite;
+            }
+            return picture;
+        }
+
+        private StackPanel AdminDexForm(Visitor visitor, string caption)
+        {
+            bool onDesktop = desktopFriend == visitor;
+            var form = new StackPanel { Margin = new Thickness(2, 0, 2, 0) };
+            form.Children.Add(DexPicture(visitor));
+            var invite = new Button
+            {
+                Content = onDesktop ? "On PC" : caption,
+                Style = Style("GameButton"), FontSize = 10, Padding = new Thickness(3, 1, 3, 1), IsEnabled = !onDesktop,
+                ToolTip = "Invite " + visitor.DisplayName + " to your desktop"
+            };
+            System.Windows.Automation.AutomationProperties.SetName(invite, (onDesktop ? "On desktop: " : "Invite ") + visitor.DisplayName);
+            invite.Click += delegate
+            {
+                if (page != WorldPage.AdminDex) return;
+                try { state.SetDesktopFriend(visitor, inviteGuest: true); }
+                catch (IOException) { Status("Couldn’t save your desktop guest."); }
+                catch (UnauthorizedAccessException) { Status("Couldn’t save your desktop guest."); }
+            };
+            form.Children.Add(invite);
+            return form;
         }
 
         private Button DexVisit(Visitor entry, string caption)
@@ -725,7 +785,7 @@ namespace ShinxWidget
                 ToolTip = onDesktop ? "Return " + desktopFriend.DisplayName + " to World to visit this entry." : "Visit " + entry.DisplayName };
             button.Click += delegate
             {
-                ShowDex(false);
+                ShowPage(WorldPage.Explore);
                 if (entry.Clearing >= 0 && (entry.Clearing != clearing || !actors.Any(actor => actor.Visitor == entry)))
                     Enter(entry.Clearing, entry);
                 Select(entry);
@@ -1006,7 +1066,7 @@ namespace ShinxWidget
 
         private void Tick(object sender, EventArgs e)
         {
-            if (dexOpen || window.WindowState == WindowState.Minimized) return;
+            if (page != WorldPage.Explore || window.WindowState == WindowState.Minimized) return;
             double now = clock.Elapsed.TotalSeconds;
             long wall = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             if (wall != lastBushTick)

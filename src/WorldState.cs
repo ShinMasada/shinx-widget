@@ -215,6 +215,7 @@ namespace ShinxWidget
         public Dictionary<string, long> ForageReadyAt { get; set; }
         public bool ShowPokemonNames { get; set; }
         public string DesktopFriend { get; set; }
+        public bool DesktopGuest { get; set; }
 
         public WorldSave()
         {
@@ -232,7 +233,8 @@ namespace ShinxWidget
                 Friendship = new Dictionary<string, int>(Friendship),
                 ForageReadyAt = new Dictionary<string, long>(ForageReadyAt),
                 ShowPokemonNames = ShowPokemonNames,
-                DesktopFriend = DesktopFriend
+                DesktopFriend = DesktopFriend,
+                DesktopGuest = DesktopGuest
             };
         }
     }
@@ -287,16 +289,18 @@ namespace ShinxWidget
             get
             {
                 var visitor = WorldCatalog.Find(data.DesktopFriend);
-                return visitor != null && Bond(visitor) == FriendAt ? visitor : null;
+                return visitor != null && (data.DesktopGuest || Bond(visitor) == FriendAt) ? visitor : null;
             }
         }
 
-        internal bool SetDesktopFriend(Visitor visitor)
+        internal bool SetDesktopFriend(Visitor visitor, bool inviteGuest = false)
         {
-            if (visitor != null && (visitor.Clearing < 0 || Bond(visitor) != FriendAt)) return false;
+            bool guest = visitor != null && Bond(visitor) != FriendAt;
+            if (visitor != null && (visitor != WorldCatalog.Find(visitor.Key) || (guest && !inviteGuest))) return false;
             if (visitor == DesktopFriend) return true;
             var updated = data.Copy();
             updated.DesktopFriend = visitor == null ? null : visitor.Key;
+            updated.DesktopGuest = guest;
             Commit(updated);
             return true;
         }

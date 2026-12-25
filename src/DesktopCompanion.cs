@@ -11,11 +11,13 @@ namespace ShinxWidget
 {
     internal sealed class DesktopCompanion : Window
     {
+        private const double WalkSpeed = 107;
+        private const double CatchUpSpeed = 360;
         private readonly Picture picture = new Picture();
         private readonly WorldClip[] clips;
         private IntPtr handle;
         private Point position;
-        private double lastUpdate, shownAt;
+        private double lastUpdate, shownAt, walkAge;
         private int facing, side;
         internal Visitor Visitor { get; private set; }
         internal bool Ended { get; private set; }
@@ -84,7 +86,7 @@ namespace ShinxWidget
             target.Y = Math.Max(work.Top + margin, Math.Min(work.Bottom - margin, target.Y));
             if (!IsVisible)
             {
-                position = target;
+                if (handle == IntPtr.Zero) position = target;
                 lastUpdate = now;
                 shownAt = now;
                 Show();
@@ -93,11 +95,13 @@ namespace ShinxWidget
             var travel = target - position;
             double distance = travel.Length;
             bool walking = distance > 6 * scale;
-            if (distance > 320 * scale) position = target;
-            else if (walking)
+            if (walking)
             {
-                double step = Math.Min(distance, (now - lastUpdate) * 107 * scale);
+                double elapsed = Math.Max(0, Math.Min(0.06, now - lastUpdate));
+                double speed = Math.Min(CatchUpSpeed, WalkSpeed + Math.Max(0, distance / scale - 96) * 0.9);
+                double step = Math.Min(distance, elapsed * speed * scale);
                 position += travel * (step / distance);
+                walkAge += elapsed * Math.Min(1.8, 0.9 * speed / WalkSpeed);
                 facing = Direction(travel);
             }
             if (playing) facing = Direction(shinx - position);
@@ -112,7 +116,7 @@ namespace ShinxWidget
                 if (bounds.Left != x || bounds.Top != y) WindowsApi.MoveOverlay(handle, x, y);
             }
             int pose = walking && !playing ? 1 : (sleeping ? 2 : 0);
-            picture.Update(clips[pose].At(facing, now * (walking ? 0.9 : 1)), playAge, Visitor.IsShiny, now - shownAt);
+            picture.Update(clips[pose].At(facing, pose == 1 ? walkAge : now), playAge, Visitor.IsShiny, now - shownAt);
         }
 
         private static int Direction(Vector heading)

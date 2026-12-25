@@ -55,7 +55,7 @@ namespace ShinxWidget
         private IntPtr lastClose;
         private double demoExpires;
         private Target candidate, job;
-        private double nextSample, candidateSince, stageSince, travelTime;
+        private double nextSample, candidateSince, stageSince, travelTime, lastTick;
         private bool handled, impactSent;
         private Point home, from, destination, button, closePosition;
         private double plannedArrival, careUntil, playUntil, ambientHop = Double.PositiveInfinity;
@@ -102,6 +102,7 @@ namespace ShinxWidget
                 switch (pet.Pose)
                 {
                     case PetPose.Walk: return "Walking";
+                    case PetPose.Run: return "Following your mouse";
                     case PetPose.Sleep: return "Sleeping";
                     case PetPose.Eat: return "Eating";
                     case PetPose.Play: return "Playing";
@@ -167,6 +168,7 @@ namespace ShinxWidget
 
         internal void KeepInSelectedArea()
         {
+            if (Settings.Mode == PetMode.FollowMouse) return;
             var center = RoamArea.Center(Settings);
             if (!center.HasValue) return;
             var bounds = RoamArea.Bounds(WindowsApi.WorkArea(center.Value), center.Value, pet.Scale, Settings);
@@ -392,6 +394,8 @@ namespace ShinxWidget
         private void Tick(object sender, EventArgs e)
         {
             double now = clock.Elapsed.TotalSeconds;
+            double elapsed = Math.Min(0.08, now - lastTick);
+            lastTick = now;
             bool wasNapping = care.IsNapping;
             care.Advance(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             if (wasNapping && !care.IsNapping)
@@ -528,7 +532,7 @@ namespace ShinxWidget
             {
                 Return(now);
             }
-            if (stage == Stage.Resting && !pet.Busy) UpdateRest(now);
+            if (stage == Stage.Resting && !pet.Busy) UpdateRest(now, elapsed);
             pet.UpdateDrawing();
             if (companion != null && pet.IsVisible)
                 companion.Update(pet.Center, pet.Scale, now, pet.Pose == PetPose.Play ? now - (playUntil - PlaySeconds) : -1,
@@ -636,11 +640,16 @@ namespace ShinxWidget
             if (!Settings.Celebrate || Settings.Mode == PetMode.Sleep || stage != Stage.Resting || pet.Busy ||
                 now < playUntil || now < careUntil || care.IsNapping)
                 return;
-            celebrateUntil = now + pet.HopDuration;
+            StartHop(now);
+        }
+
+        private void StartHop(double now)
+        {
+            celebrateUntil = now + PetWindow.HopDuration;
             pet.Celebrate();
         }
 
-        private void UpdateRest(double now)
+        private void UpdateRest(double now, double elapsed)
         {
             if (now < playUntil)
             {
@@ -659,12 +668,17 @@ namespace ShinxWidget
             }
             if (now < celebrateUntil || now < wakeUntil)
             {
-                pet.SetPose(PetPose.Idle);
+                pet.SetPose(Settings.Mode == PetMode.Rest ? PetPose.Rest : PetPose.Idle);
                 return;
             }
             if (Settings.Mode == PetMode.Rest)
             {
                 pet.SetPose(PetPose.Rest);
+                if (now >= nextRoutine && !Previewing && !pet.CareMenuOpen && pet.CanBounce)
+                {
+                    StartHop(now);
+                    nextRoutine = celebrateUntil + random.Next(8, 13);
+                }
                 return;
             }
             if (Previewing)
@@ -678,12 +692,19 @@ namespace ShinxWidget
                 pet.SetPose(PetPose.Idle);
                 return;
             }
+            if (Settings.Mode == PetMode.FollowMouse)
+            {
+                FollowMouse(elapsed);
+                return;
+            }
             if (now >= ambientHop)
             {
-                ambientHop = Double.PositiveInfinity;
-                celebrateUntil = now + pet.HopDuration;
-                pet.Celebrate();
                 pet.SetPose(PetPose.Idle);
+                if (pet.CanBounce)
+                {
+                    ambientHop = Double.PositiveInfinity;
+                    StartHop(now);
+                }
                 return;
             }
             if (now >= nextRoutine)
@@ -692,6 +713,32 @@ namespace ShinxWidget
                 return;
             }
             pet.SetPose(PetPose.Idle);
+        }
+
+        private void FollowMouse(double elapsed)
+        {
+            Point current = pet.Center;
+            Point cursor = WindowsApi.Cursor();
+            Point next = MouseFollowStep(current, cursor, WindowsApi.WorkArea(cursor), pet.Scale, elapsed);
+            if (next == current)
+            {
+                pet.SetPose(PetPose.Idle);
+                return;
+            }
+            pet.Face(next - current);
+            pet.SetPose(PetPose.Run);
+            pet.MoveCenter(next);
+        }
+
+        private static Point MouseFollowStep(Point current, Point cursor, WindowsApi.Rectangle work, double scale, double elapsed)
+        {
+            Vector travel = KeepOnScreen(cursor, work, scale) - current;
+            double distance = travel.Length;
+            double remaining = distance - 84 * scale;
+            if (remaining <= 2 * scale || elapsed <= 0) return current;
+            double speed = Math.Max(85 * scale, Math.Min(360 * scale, remaining * 6));
+            double step = Math.Min(remaining, elapsed * speed);
+            return current + travel * (step / distance);
         }
 
         private void StartStroll(double now, bool manual)
