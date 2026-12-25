@@ -11,12 +11,36 @@ let replyRetry, retryDelay = 1000;
 const chatGptPages = new Set();
 const webReplies = new Map();
 const webPhases = new Set(["thinking", "searching", "researching", "writing", "approval", "ready", "stopped", "cleared"]);
+const chatRequests = new Map();
+const replyEndpoints = [
+  "/backend-api/conversation", "/backend-api/f/conversation",
+  "/backend-anon/conversation", "/backend-anon/f/conversation"
+];
+const replyFilter = { urls: replyEndpoints.map(path => "https://chatgpt.com" + path + "*"), types: ["xmlhttprequest"] };
+
+// Observe the request lifecycle only. The tab still supplies visible reply phases.
+chrome.webRequest.onBeforeRequest.addListener(details => {
+  if (details.tabId < 0 || details.frameId !== 0 || details.method !== "POST" ||
+      details.initiator !== "https://chatgpt.com" || !replyEndpoints.includes(new URL(details.url).pathname)) return;
+  const request = { tabId: details.tabId, documentId: details.documentId,
+    requestId: details.requestId, startedAt: Math.round(details.timeStamp) };
+  chatRequests.set(details.requestId, request);
+  sendChatRequest(request, "started");
+}, replyFilter);
+chrome.webRequest.onCompleted.addListener(details => {
+  endChatRequest(details.requestId, details.statusCode < 400 ? "completed" : "failed");
+}, replyFilter);
+chrome.webRequest.onErrorOccurred.addListener(details => endChatRequest(details.requestId, "failed"), replyFilter);
+chrome.webRequest.onBeforeRedirect.addListener(details => endChatRequest(details.requestId, "failed"), replyFilter);
 
 chrome.windows.onFocusChanged.addListener(refresh);
 chrome.tabs.onActivated.addListener(refresh);
 chrome.tabs.onAttached.addListener(refresh);
 chrome.tabs.onDetached.addListener(refresh);
-chrome.tabs.onRemoved.addListener(refresh);
+chrome.tabs.onRemoved.addListener(tabId => {
+  for (const request of chatRequests.values()) if (request.tabId === tabId) chatRequests.delete(request.requestId);
+  refresh();
+});
 chrome.tabs.onReplaced.addListener(refresh);
 chrome.tabs.onUpdated.addListener((id, change, tab) => {
   if ((id === active?.tabId || tab.active) &&
@@ -128,6 +152,26 @@ function connectChatGpt(port) {
     if (reply) sendWebReply({ ...reply, phase: "cleared" });
     reportChatGptPages();
   });
+  for (const request of chatRequests.values()) {
+    if (request.tabId === sender.tab.id) sendChatRequest(request, "started");
+  }
+}
+
+function endChatRequest(requestId, phase) {
+  const request = chatRequests.get(requestId);
+  if (!request) return;
+  chatRequests.delete(requestId);
+  sendChatRequest(request, phase);
+}
+
+function sendChatRequest(request, phase) {
+  for (const page of chatGptPages) {
+    if (page.sender.tab.id !== request.tabId) continue;
+    if (request.documentId && page.sender.documentId && page.sender.documentId !== request.documentId) continue;
+    try {
+      page.postMessage({ type: "shinx-chatgpt-request", id: request.requestId, startedAt: request.startedAt, phase });
+    } catch { /* The tab may have navigated away. */ }
+  }
 }
 
 function reportChatGptPages() {

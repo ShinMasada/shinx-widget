@@ -77,7 +77,7 @@ namespace ShinxWidget
     {
         private readonly SpriteFrame[,] frames;
         private readonly double[] durations;
-        private readonly double total;
+        internal readonly double Duration;
         internal readonly double Impact;
 
         internal SpriteClip(XElement animations, string name)
@@ -86,7 +86,7 @@ namespace ShinxWidget
             int width = (int)data.Element("FrameWidth");
             int height = (int)data.Element("FrameHeight");
             durations = data.Element("Durations").Elements("Duration").Select(value => (double)value / 60.0).ToArray();
-            total = durations.Sum();
+            Duration = durations.Sum();
             var source = LoadImage(name + "-Anim.png");
             frames = new SpriteFrame[source.PixelHeight / height, durations.Length];
             for (int row = 0; row < frames.GetLength(0); row++)
@@ -100,6 +100,22 @@ namespace ShinxWidget
             }
             int hit = (int?)data.Element("HitFrame") ?? 0;
             Impact = durations.Take(hit).Sum();
+        }
+
+        private SpriteClip(SpriteFrame[,] frames, double[] durations)
+        {
+            this.frames = frames;
+            this.durations = durations;
+            Duration = durations.Sum();
+        }
+
+        internal SpriteClip FrontRowReturningToFirst(double[] timing)
+        {
+            var front = new SpriteFrame[1, timing.Length];
+            for (int column = 0; column < timing.Length - 1; column++)
+                front[0, column] = frames[0, column];
+            front[0, timing.Length - 1] = frames[0, 0];
+            return new SpriteClip(front, timing);
         }
 
         internal static Stream OpenAsset(string name)
@@ -133,7 +149,7 @@ namespace ShinxWidget
         internal SpriteFrame At(int direction, double age, bool repeat)
         {
             direction %= frames.GetLength(0);
-            double remaining = repeat ? age % total : age;
+            double remaining = repeat ? age % Duration : age;
             for (int i = 0; i < durations.Length - 1; i++)
             {
                 if (remaining < durations[i]) return frames[direction, i];
@@ -148,7 +164,7 @@ namespace ShinxWidget
         internal const double SpriteScale = 2.6;
         private readonly PetDrawing drawing;
         private readonly CareMenu careMenu;
-        private readonly SpriteClip idle, walk, rest, sleep, eat, play, tap;
+        private readonly SpriteClip idle, hop, walk, rest, sleep, eat, play, tap;
         private readonly SpriteFrame awakeArt, restArt, sleepArt;
         private readonly Stream cryAudio;
         private readonly SoundPlayer cry;
@@ -170,12 +186,15 @@ namespace ShinxWidget
         internal event Action Interaction;
         internal event Action Repositioned;
         internal event Action SettingsRequested;
+        internal event Action StayInPlaceRequested;
         internal event Action<CareAction> CareRequested;
         internal event Action WorldRequested;
         internal bool Busy { get { return pressed || (ContextMenu != null && ContextMenu.IsOpen); } }
+        internal double HopDuration { get { return hop.Duration; } }
         internal double TapImpact { get { return tap.Impact; } }
         internal PetPose Pose { get { return pose; } }
         internal bool PixelArt { get; set; }
+        internal bool StayInPlace { get; set; }
         internal bool CareMenuOpen { get { return careMenu.IsOpen; } }
 
         internal PetWindow()
@@ -184,6 +203,7 @@ namespace ShinxWidget
             using (var metadata = SpriteClip.OpenAsset("AnimData.xml"))
                 animations = XDocument.Load(metadata).Root.Element("Anims");
             idle = new SpriteClip(animations, "Idle");
+            hop = idle.FrontRowReturningToFirst(new[] { 0.14, 0.14, 0.17, 0.24, 0.22, 0.19, 0.34 });
             walk = new SpriteClip(animations, "Walk");
             rest = new SpriteClip(animations, "Sit");
             sleep = new SpriteClip(animations, "Sleep");
@@ -248,7 +268,7 @@ namespace ShinxWidget
         {
             var work = WindowsApi.WorkArea(WindowsApi.Cursor());
             var scale = WindowsApi.DpiScale(handle);
-            MoveCenter(new Point(work.Right - 112 * scale, work.Bottom - 133 * scale));
+            MoveCenter(new Point(work.Right - 112 * scale, work.Top + 132 * scale));
         }
 
         internal Point Center
@@ -337,21 +357,31 @@ namespace ShinxWidget
                 case PetPose.Tap: animation = tap; break;
             }
             double age = now - poseSince;
-            if (pose == PetPose.Idle) age %= 4.6;
-            if (pose == PetPose.Rest) age = age % 6.5 < 0.33 ? age % 6.5 : 1;
+            if (pose == PetPose.Idle || (pose == PetPose.Rest && PixelArt))
+            {
+                animation = idle;
+                double interval = pose == PetPose.Rest ? 6.5 : 4.6;
+                double blink = age % interval - (interval - 0.13);
+                age = blink >= 0 ? 0.5 + blink : 0;
+            }
             if (pose == PetPose.Eat) age *= 0.73;
             if (pose == PetPose.Play) age *= 0.36;
             if (pose == PetPose.Walk) age *= 0.70;
             SpriteFrame frame;
             double breath = 0;
-            if (!PixelArt && (pose == PetPose.Idle || pose == PetPose.Rest || pose == PetPose.Sleep))
+            double hopAge = now - celebrationSince;
+            if (hopAge < HopDuration && (pose == PetPose.Idle || pose == PetPose.Rest))
+            {
+                frame = hop.At(0, hopAge, false);
+            }
+            else if (!PixelArt && (pose == PetPose.Idle || pose == PetPose.Rest || pose == PetPose.Sleep))
             {
                 frame = pose == PetPose.Sleep ? sleepArt : (pose == PetPose.Rest ? restArt : awakeArt);
                 if (pose == PetPose.Sleep) breath = Math.Round(Math.Sin(age * 2 * Math.PI / 4) * 4) / 4;
             }
             else
             {
-                int facing = pose == PetPose.Idle ? 0 : direction;
+                int facing = pose == PetPose.Idle || pose == PetPose.Rest ? 0 : direction;
                 frame = animation.At(facing, age, pose == PetPose.Walk || pose == PetPose.Sleep ||
                     pose == PetPose.Eat || pose == PetPose.Play);
             }
@@ -369,12 +399,18 @@ namespace ShinxWidget
             if (activityOverlay == null && bubbles.Length > 0) activityOverlay = new ActivityOverlay(this);
             if (activityOverlay != null) activityOverlay.Update(bubbles, showActivityProgress, center, work, scale, careMenu.IsOpen);
             drawing.Update(frame, PixelArt, now - petSince, now - rippleSince,
-                now - celebrationSince, local, tabTarget, breath,
+                local, tabTarget, breath, StayInPlace,
                 snack, now - berrySince, pose == PetPose.Play ? now - poseSince : -1);
         }
 
         private void BeginDrag(object sender, MouseButtonEventArgs e)
         {
+            if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0 && StayInPlaceRequested != null)
+            {
+                if (e.ClickCount == 1) StayInPlaceRequested();
+                e.Handled = true;
+                return;
+            }
             var interaction = Interaction;
             if (interaction != null) interaction();
             if (e.ClickCount == 2 && SettingsRequested != null)
@@ -424,39 +460,42 @@ namespace ShinxWidget
             private static readonly Brush Gold = new SolidColorBrush(Color.FromRgb(255, 218, 104));
             private static readonly Brush Dark = new SolidColorBrush(Color.FromRgb(26, 37, 65));
             private static readonly Geometry Heart = Geometry.Parse("M0,3 C0,0 4,-1 6,2 C8,-1 12,0 12,3 C12,6 8,9 6,11 C4,9 0,6 0,3 Z");
+            private static readonly Geometry Shackle = Geometry.Parse("M6,8 V6 A2.5,2.5 0 0 1 11,6 V8");
+            private static readonly Brush LockBadge = new SolidColorBrush(Color.FromArgb(226, 21, 31, 49));
+            private static readonly Pen LockOutline = new Pen(Brushes.White, 1);
             private SpriteFrame frame;
-            private double petAge, rippleAge, celebrationAge, breath, berryAge, playAge;
+            private double petAge, rippleAge, breath, berryAge, playAge;
             private BitmapSource berry;
             private Point? point;
-            private bool browser, pixelArt;
+            private bool browser, pixelArt, stayInPlace;
 
             internal PetDrawing()
             {
                 RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.HighQuality);
             }
 
-            internal void Update(SpriteFrame nextFrame, bool pixelated, double pet, double ripple, double celebration,
-                Point? target, bool tab, double breathe,
+            internal void Update(SpriteFrame nextFrame, bool pixelated, double pet, double ripple,
+                Point? target, bool tab, double breathe, bool locked,
                 BitmapSource treat, double tossed, double playing)
             {
                 bool animating = pet < 0.8 || petAge < 0.8 || ripple < 0.35 || rippleAge < 0.35 ||
-                    celebration < 0.72 || celebrationAge < 0.72 || tossed < 0.94 || berryAge < 0.94 ||
+                    tossed < 0.94 || berryAge < 0.94 ||
                     playing >= 0 || playAge >= 0;
                 if (frame == nextFrame && point == target && browser == tab && pixelArt == pixelated &&
-                    breath == breathe && !animating) return;
+                    breath == breathe && stayInPlace == locked && !animating) return;
                 if (pixelArt != pixelated)
                     RenderOptions.SetBitmapScalingMode(this, pixelated ? BitmapScalingMode.NearestNeighbor : BitmapScalingMode.HighQuality);
                 frame = nextFrame;
                 pixelArt = pixelated;
                 petAge = pet;
                 rippleAge = ripple;
-                celebrationAge = celebration;
                 point = target;
                 browser = tab;
                 breath = breathe;
                 berry = treat;
                 berryAge = tossed;
                 playAge = playing;
+                stayInPlace = locked;
                 InvalidateVisual();
             }
 
@@ -464,8 +503,7 @@ namespace ShinxWidget
             {
                 if (frame == null) return;
                 double x = ActualWidth / 2, y = ActualHeight / 2;
-                double bounce = celebrationAge < 0.72 ? Math.Abs(Math.Sin(2 * Math.PI * celebrationAge / 0.72)) * 7 : 0;
-                if (playAge >= 0) bounce += Math.Pow(Math.Max(0, Math.Sin(playAge * 5.7)), 2) * 8;
+                double bounce = playAge < 0 ? 0 : Math.Pow(Math.Max(0, Math.Sin(playAge * 5.7)), 2) * 8;
                 double width = frame.Width, height = frame.Height;
                 if (browser && point.HasValue)
                 {
@@ -479,6 +517,15 @@ namespace ShinxWidget
                 }
                 context.DrawImage(pixelArt ? frame.Original : frame.Smooth,
                     new Rect(x - width / 2, y - height / 2 + frame.OffsetY - bounce - breath, width, height + breath));
+                if (stayInPlace)
+                {
+                    context.PushTransform(new TranslateTransform(x + 25, y + 6 - bounce));
+                    context.DrawRoundedRectangle(LockBadge, LockOutline, new Rect(0.5, 0.5, 16, 16), 4, 4);
+                    context.DrawGeometry(null, LockOutline, Shackle);
+                    context.DrawRoundedRectangle(Brushes.White, null, new Rect(4.5, 7.5, 8, 5.5), 1.2, 1.2);
+                    context.DrawEllipse(Dark, null, new Point(8.5, 10), 0.8, 0.8);
+                    context.Pop();
+                }
                 if (berry != null && berryAge < 0.94)
                 {
                     double progress = Math.Min(1, berryAge / 0.38);

@@ -81,7 +81,9 @@ namespace ShinxWidget
         private readonly WorldState world;
         private readonly Forms.NotifyIcon tray;
         private readonly Forms.ToolStripMenuItem trayFocus;
+        private readonly Forms.ToolStripMenuItem trayStay;
         private readonly MenuItem petFocus;
+        private readonly MenuItem petStay;
         private readonly Drawing.Icon icon;
         private Window settingsWindow, demo;
         private WorldWindow meadow;
@@ -97,6 +99,7 @@ namespace ShinxWidget
             world = new WorldState();
             focus = new FocusController(pet, bridge, settings, world);
             pet.SettingsRequested += ShowSettings;
+            pet.StayInPlaceRequested += ToggleStayInPlace;
             pet.WorldRequested += ShowWorld;
             focus.StatusChanged += UpdateStatusLabels;
 
@@ -107,6 +110,7 @@ namespace ShinxWidget
             menu.Items.Add("Settings", null, delegate { ShowSettings(); });
             menu.Items.Add("World", null, delegate { ShowWorld(); });
             trayFocus = (Forms.ToolStripMenuItem)menu.Items.Add("Start focus", null, delegate { ToggleFocus(); });
+            trayStay = (Forms.ToolStripMenuItem)menu.Items.Add("Stay in place", null, delegate { ToggleStayInPlace(); });
             menu.Items.Add("Try a test window", null, delegate { OpenDemo(); });
             menu.Items.Add("Practice chase", null, delegate { OpenDemo(true); });
             menu.Items.Add("Bring Shinx back", null, delegate { BringBack(); });
@@ -119,12 +123,15 @@ namespace ShinxWidget
             petMenu.Items.Add(MenuAction("World", ShowWorld));
             petFocus = MenuAction("Start focus", ToggleFocus);
             petMenu.Items.Add(petFocus);
+            petStay = MenuAction("Stay in place", ToggleStayInPlace);
+            petMenu.Items.Add(petStay);
             petMenu.Items.Add(MenuAction("Try a test window", OpenDemo));
             petMenu.Items.Add(MenuAction("Practice chase", () => OpenDemo(true)));
             petMenu.Items.Add(new Separator());
             petMenu.Items.Add(MenuAction("Exit Shinx Widget", () => Application.Current.Shutdown()));
             petMenu.Opened += delegate { focus.Interrupt(); };
             pet.ContextMenu = petMenu;
+            UpdateStayInPlace();
 
             pet.Show();
             pet.Settle();
@@ -173,7 +180,30 @@ namespace ShinxWidget
         {
             focus.Interrupt();
             pet.Settle();
-            focus.ResetRoamingAnchor();
+            focus.ResetRoamingAnchor(clampToArea: true);
+        }
+
+        private void ToggleStayInPlace()
+        {
+            SetPetMode(focus.Settings.Mode == PetMode.Rest ? PetMode.Automatic : PetMode.Rest);
+        }
+
+        private void SetPetMode(PetMode mode)
+        {
+            if (focus.Settings.Mode == mode) return;
+            var settings = focus.Settings.Copy();
+            settings.Behavior = mode.ToString();
+            var feedback = settingsWindow == null ? null : Setting<TextBlock>("PetFeedback");
+            SaveSettings(settings, feedback, focus.UpdatePetSettings);
+            UpdateStayInPlace();
+        }
+
+        private void UpdateStayInPlace()
+        {
+            bool locked = focus.Settings.Mode == PetMode.Rest;
+            trayStay.Text = locked ? "Let Shinx roam" : "Stay in place";
+            petStay.Header = trayStay.Text;
+            if (settingsWindow != null) Setting<RadioButton>(focus.Settings.Mode.ToString()).IsChecked = true;
         }
 
         private T Setting<T>(string name) where T : FrameworkElement
@@ -213,7 +243,10 @@ namespace ShinxWidget
             int? pages = focus.ChatGptPages;
             if (!pages.HasValue) return "Browser connected. Reload the Shinx extension to check ChatGPT.com tab access.";
             if (pages == 0) return "Browser connected. Open or refresh ChatGPT.com and check the Shinx extension’s site access.";
-            return "Watching " + pages + (pages == 1 ? " ChatGPT.com tab." : " ChatGPT.com tabs.") + " Send a prompt to test.";
+            string tabs = "Watching " + pages + (pages == 1 ? " ChatGPT.com tab." : " ChatGPT.com tabs.");
+            int working = focus.ChatGptWorking;
+            if (working > 0) return tabs + " " + working + (working == 1 ? " reply in progress." : " replies in progress.");
+            return tabs + (focus.ChatGptSeen ? " Waiting for the next reply." : " No reply detected yet.");
         }
 
         internal void ShowSettings()
@@ -301,6 +334,19 @@ namespace ShinxWidget
         private void SetUpPetPage()
         {
             Setting<RadioButton>(focus.Settings.Mode.ToString()).IsChecked = true;
+            var keepStatsFull = Setting<CheckBox>("KeepCareStatsFull");
+            keepStatsFull.IsChecked = focus.KeepCareStatsFull;
+            keepStatsFull.Click += delegate
+            {
+                focus.SetCareStats(keepStatsFull.IsChecked == true);
+                keepStatsFull.IsChecked = focus.KeepCareStatsFull;
+                UpdateStatusLabels();
+            };
+            Setting<Button>("RefillCareStats").Click += delegate
+            {
+                focus.SetCareStats(focus.KeepCareStatsFull, refill: true);
+                UpdateStatusLabels();
+            };
             var pixel = Setting<CheckBox>("PixelArt");
             var feedback = Setting<TextBlock>("PetFeedback");
             pixel.IsChecked = focus.Settings.ClassicArt;
@@ -330,12 +376,7 @@ namespace ShinxWidget
             foreach (PetMode mode in Enum.GetValues(typeof(PetMode)))
             {
                 var selected = mode;
-                Setting<RadioButton>(mode.ToString()).Checked += delegate
-                {
-                    var preferences = focus.Settings.Copy();
-                    preferences.Behavior = selected.ToString();
-                    SaveSettings(preferences, feedback, focus.UpdatePetSettings);
-                };
+                Setting<RadioButton>(mode.ToString()).Checked += delegate { SetPetMode(selected); };
             }
             pixel.Click += delegate
             {
@@ -483,11 +524,11 @@ namespace ShinxWidget
             {
                 settings.Save();
                 apply(settings);
-                feedback.Text = "Settings saved.";
+                if (feedback != null) feedback.Text = "Settings saved.";
                 return true;
             }
-            catch (IOException) { feedback.Text = "Windows couldn’t save the settings."; }
-            catch (UnauthorizedAccessException) { feedback.Text = "Windows couldn’t save the settings."; }
+            catch (IOException) { if (feedback != null) feedback.Text = "Windows couldn’t save the settings."; }
+            catch (UnauthorizedAccessException) { if (feedback != null) feedback.Text = "Windows couldn’t save the settings."; }
             return false;
         }
 

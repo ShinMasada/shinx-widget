@@ -13,20 +13,39 @@
     'button[aria-label="Stop generating response" i]',
     'button[title="Stop generating" i]'
   ].join(", ");
-  const sendSelector = 'button[data-testid="send-button"], button[aria-label="Send prompt" i]';
-  const replySelector = '[data-message-author-role="assistant"]';
-  const answerSelector = '.markdown, [data-testid="message-content"]';
-  const streamingSelector = '[data-is-streaming="true"], [data-streaming="true"], .result-streaming';
+  const sendSelector = '[data-testid="send-button"], button[aria-label="Send prompt" i], #composer-submit-button';
+  const editorSelector = '#prompt-textarea, textarea[name="prompt-textarea"]';
+  const turnSelector = '[data-testid^="conversation-turn-"], [data-turn="user"], [data-turn="assistant"]';
+  const messageSelector = '[data-message-author-role="user"], [data-message-author-role="assistant"]';
+  const answerSelector = '.markdown, .prose, [data-testid="message-content"]';
+  const streamingSelector = '[data-is-streaming="true"], [data-streaming="true"], [aria-busy="true"], .result-streaming';
+  const completedSelector = '[data-testid="copy-turn-action-button"], [data-testid="good-response-turn-action-button"], ' +
+    'button[aria-label="Copy response" i], button[aria-label="Good response" i]';
   let port;
   let request;
-  let scheduled;
+  let scheduled, settle, settleAt;
   let path = location.pathname;
-  let previousAnswer = lastAnswer();
+  let lastUser, latestAnswer, answerChanged = false;
+  const recentUsers = new Set();
 
-  function lastAnswer() {
-    const reply = document.querySelectorAll(replySelector);
-    const message = reply[reply.length - 1];
-    return message?.querySelector(answerSelector)?.firstChild ?? null;
+  function conversation() {
+    const root = document.querySelector("main") ?? document;
+    const messages = Array.from(root.querySelectorAll(messageSelector));
+    const turns = Array.from(root.querySelectorAll(turnSelector));
+    const items = messages.length ? messages : turns;
+    const author = item => item?.getAttribute("data-message-author-role") ?? item?.getAttribute("data-turn");
+    const last = items.at(-1);
+    const user = items.findLast(item => author(item) === "user");
+    const reply = author(last) === "assistant" ? last : undefined;
+    const userTurn = user?.closest(turnSelector);
+    const answer = reply?.querySelector(answerSelector) ?? (reply?.matches(answerSelector) ? reply : undefined);
+    return {
+      user: user?.getAttribute("data-message-id") || userTurn?.getAttribute("data-turn-id") ||
+        userTurn?.getAttribute("data-testid") || user,
+      turn: last?.closest(turnSelector) ?? turns.at(-1) ?? last,
+      reply: reply?.closest(turnSelector) ?? reply,
+      answer: answer?.firstChild ? answer : undefined
+    };
   }
 
   function visible(element) {
@@ -35,11 +54,6 @@
 
   function visibleStop() {
     return Array.from(document.querySelectorAll(stopSelector)).find(visible);
-  }
-
-  function currentTurn() {
-    const turns = document.querySelectorAll('[data-testid^="conversation-turn-"]');
-    return turns[turns.length - 1];
   }
 
   function labelFor(button) {
@@ -59,7 +73,7 @@
     });
   }
 
-  function phase(turn) {
+  function visiblePhase(turn) {
     const indicators = turn?.querySelectorAll('[role="status"], [aria-live="polite"], button[aria-label]') ?? [];
     for (const indicator of indicators) {
       if (!indicator.getClientRects().length || indicator.closest(answerSelector)) continue;
@@ -67,10 +81,8 @@
         (indicator.childElementCount === 0 ? indicator.textContent.trim() : "");
       if (/^researching(?:\s+[^.]{1,32})?[.…]*$/i.test(label)) return "researching";
       if (/^searching(?: the web)?[.…]*$/i.test(label)) return "searching";
+      if (/^(thinking|reasoning)[.…]*$/i.test(label)) return "thinking";
     }
-    const answer = lastAnswer();
-    const writing = answer && (answer !== previousAnswer || (request.startedLate && turn?.contains(answer)));
-    return writing || request.phase === "writing" ? "writing" : "thinking";
   }
 
   function connectPage() {
@@ -85,7 +97,9 @@
         if (request) setTimeout(() => inspect(true), 1000);
       });
       channel.onMessage.addListener(message => {
-        if (port === channel && message?.type === "shinx-chatgpt-sync") inspect(true);
+        if (port !== channel) return;
+        if (message?.type === "shinx-chatgpt-sync") inspect(true);
+        if (message?.type === "shinx-chatgpt-request") observeRequest(message);
       });
     } catch { port = undefined; }
   }
@@ -100,59 +114,162 @@
   }
 
   function finish(status) {
+    clearTimeout(settle);
+    settle = settleAt = undefined;
     send(status);
     request = undefined;
-    previousAnswer = lastAnswer();
+  }
+
+  function begin(now, initial, baseline) {
+    request = { id: crypto.randomUUID(), startedAt: now, startedLate: initial, baseline, lastChange: now };
+  }
+
+  function checkAt(deadline) {
+    if (settleAt === deadline) return;
+    clearTimeout(settle);
+    settleAt = deadline;
+    settle = setTimeout(() => {
+      settle = settleAt = undefined;
+      inspect();
+    }, Math.max(0, deadline - Date.now()));
+  }
+
+  function observeRequest(message) {
+    if (message.phase === "started") {
+      if (!request) {
+        const view = conversation();
+        begin(message.startedAt, false, view.answer);
+        lastUser = view.user;
+      }
+      if (request.networkId === message.id) return;
+      request.networkId = message.id;
+      request.networkOpen = true;
+      request.networkEnd = undefined;
+      request.networkFailed = false;
+    } else {
+      if (request?.networkId !== message.id) return;
+      request.networkOpen = false;
+      request.networkEnd = Date.now();
+      request.networkFailed = message.phase === "failed";
+    }
+    inspect(true);
   }
 
   function inspect(heartbeat = false, initial = false) {
     const nextPath = location.pathname;
     const switchingChat = path !== nextPath && request && (/\/c\//.test(path) || !/\/c\//.test(nextPath));
+    const pathChanged = path !== nextPath;
     path = nextPath;
+    const view = conversation();
+    const newUser = Boolean(view.user && !recentUsers.has(view.user) &&
+      (request || (!pathChanged && lastUser && !view.reply)));
+    if (view.user) {
+      recentUsers.add(view.user);
+      if (recentUsers.size > 64) recentUsers.delete(recentUsers.values().next().value);
+    }
+    lastUser = view.user;
+    const previousAnswer = latestAnswer;
+    const answerUpdated = answerChanged || (view.answer && latestAnswer !== view.answer);
+    latestAnswer = view.answer;
+    answerChanged = false;
     if (switchingChat) {
       finish("cleared");
-      setTimeout(inspect, 250);
       return;
     }
 
-    const turn = currentTurn();
-    const needsApproval = waitingForApproval(turn);
-    const isStreaming = turn && (turn.matches(streamingSelector) || turn.querySelector(streamingSelector));
-    if (needsApproval || visibleStop() || isStreaming) {
-      if (!request) request = { id: crypto.randomUUID(), startedAt: Date.now(), startedLate: initial };
-      request.missingSince = undefined;
-      const nextPhase = needsApproval ? "approval" : phase(turn);
-      const title = document.title === "ChatGPT" ? undefined : document.title.trim().slice(0, 140) || undefined;
-      const titleChanged = request.title !== title;
-      request.title = title;
-      if (heartbeat || nextPhase !== request.phase || titleChanged || !port) send(nextPhase);
-      request.phase = nextPhase;
-    } else if (request) {
-      if (request.missingSince === undefined) {
-        request.missingSince = Date.now();
-        setTimeout(inspect, 850);
-      } else if (Date.now() - request.missingSince >= 850) {
-        finish(request.stopped ? "stopped" : "ready");
+    const now = Date.now();
+    const stop = visibleStop();
+    const needsApproval = waitingForApproval(view.turn);
+    const streaming = Boolean(view.reply?.matches(streamingSelector) || view.reply?.querySelector(streamingSelector));
+    const answerComplete = view.answer && view.reply && Array.from(view.reply.querySelectorAll(completedSelector)).some(visible);
+    const pagePhase = !answerComplete || stop || streaming ? visiblePhase(view.turn) : undefined;
+    const pageBusy = needsApproval || stop || streaming || pagePhase;
+    if (newUser && request?.user && request.user !== view.user)
+      finish(request.stopped ? "stopped" : (request.wrote ? "ready" : "cleared"));
+    if (!request && (pageBusy || newUser)) {
+      const baseline = answerComplete ? view.answer : (streaming || initial ? undefined : previousAnswer);
+      begin(now, initial, baseline);
+    }
+    if (!request) return;
+
+    const writing = Boolean(view.answer && view.answer !== request.baseline);
+    const busy = pageBusy || (request.networkOpen && !request.stopped && !(writing && answerComplete));
+    request.accepted ||= Boolean(busy || newUser);
+    if (writing || busy) request.accepted = true;
+    if (view.user && (newUser || request.startedLate || writing)) request.user ??= view.user;
+    request.wrote ||= writing;
+    if (writing && answerUpdated) request.lastChange = now;
+    const complete = writing && answerComplete;
+    const networkOnly = request.networkEnd !== undefined && !writing && !request.lastBusy;
+    const waitingForSignals = !request.accepted || (!writing && !request.lastBusy && !networkOnly);
+    if (busy) {
+      request.sawStop ||= Boolean(stop);
+      if (pageBusy) request.lastBusy = now;
+      request.quietSince = undefined;
+      clearTimeout(settle);
+      settle = settleAt = undefined;
+    } else {
+      request.quietSince ??= now;
+      const limit = request.stopped || complete || request.sawStop ? 850 : 4500;
+      const deadline = networkOnly ? request.networkEnd + (request.networkFailed ? 850 : 4500)
+        : waitingForSignals && !request.stopped
+        ? request.startedAt + (request.accepted ? 180000 : 6000)
+        : Math.max(request.quietSince, request.lastChange) + limit;
+      if (now >= deadline) {
+        finish(request.stopped ? "stopped" : (waitingForSignals || request.networkFailed && !writing ? "cleared" : "ready"));
+        return;
       }
-    } else previousAnswer = lastAnswer();
+      checkAt(deadline);
+    }
+
+    const nextPhase = needsApproval ? "approval" : pagePhase ?? (writing ? "writing" : "thinking");
+    const title = document.title === "ChatGPT" ? undefined : document.title.trim().slice(0, 140) || undefined;
+    const titleChanged = request.title !== title;
+    request.title = title;
+    if (heartbeat || nextPhase !== request.phase || titleChanged || !port) send(nextPhase);
+    request.phase = nextPhase;
   }
 
-  new MutationObserver(() => {
+  new MutationObserver(records => {
+    if (latestAnswer && records.some(record => latestAnswer.contains(record.target))) answerChanged = true;
     if (scheduled !== undefined) return;
     scheduled = setTimeout(() => {
       scheduled = undefined;
       inspect();
     }, 80);
   }).observe(document.documentElement, {
-    subtree: true, childList: true, attributes: true,
-    attributeFilter: ["aria-label", "aria-hidden", "aria-disabled", "data-testid", "data-is-streaming",
+    subtree: true, childList: true, characterData: true, attributes: true,
+    attributeFilter: ["aria-label", "aria-hidden", "aria-disabled", "aria-busy", "data-testid", "data-is-streaming",
       "data-streaming", "class", "hidden", "title", "open", "disabled"]
   });
+  function submitted() {
+    if (request) return;
+    const view = conversation();
+    lastUser = view.user;
+    if (view.user) recentUsers.add(view.user);
+    begin(Date.now(), false, view.answer);
+    inspect();
+  }
+
+  function hasDraft(editor) {
+    return Boolean(editor && (editor.value ?? editor.textContent).trim());
+  }
+
   document.addEventListener("click", event => {
-    if (!request) return;
-    if (event.target.closest?.(stopSelector)) request.stopped = true;
-    else if (event.target.closest?.(sendSelector) && !visibleStop() && !waitingForApproval(currentTurn()))
-      finish(request.stopped ? "stopped" : "ready");
+    if (event.target.closest?.(stopSelector)) {
+      if (request) request.stopped = true;
+      return;
+    }
+    const button = event.target.closest?.(sendSelector);
+    if (button && !button.disabled &&
+        (button.matches('[data-testid="send-button"]') || hasDraft(document.querySelector(editorSelector)))) submitted();
+  }, true);
+  document.addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey &&
+        !event.isComposing && hasDraft(event.target.closest?.(editorSelector))) submitted();
+  }, true);
+  document.addEventListener("submit", event => {
+    if (event.target.querySelector?.(editorSelector)) submitted();
   }, true);
   function sync() {
     connectPage();

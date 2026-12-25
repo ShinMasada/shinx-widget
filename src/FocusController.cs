@@ -43,7 +43,7 @@ namespace ShinxWidget
         private readonly CodexActivity codex = new CodexActivity();
         private readonly ChatGptActivity chatGpt = new ChatGptActivity();
         private readonly CodexUsage usage = new CodexUsage();
-        private readonly PetCare care = PetCare.Load();
+        private PetCare care = PetCare.Load();
         private readonly WorldState world;
         private DesktopCompanion companion;
         private readonly ChaseGame chase;
@@ -69,6 +69,8 @@ namespace ShinxWidget
         private bool reportedConnection;
         private bool reportedChatGptConnection;
         private int? reportedChatGptPages;
+        private int reportedChatGptWorking;
+        private bool reportedChatGptSeen;
         private NativeWindow previousForeground;
         private string processName = String.Empty;
         private string lastFocusResult, reportedFocusDetail, reportedBrowser;
@@ -78,6 +80,8 @@ namespace ShinxWidget
         internal bool CodexConnected { get { return codex.Connected; } }
         internal bool ChatGptConnected { get { return bridge.ChatGptConnected; } }
         internal int? ChatGptPages { get { return bridge.ChatGptPageCount; } }
+        internal int ChatGptWorking { get { return chatGpt.WorkingCount; } }
+        internal bool ChatGptSeen { get { return chatGpt.HasSeenReply; } }
         internal bool Previewing { get { return clock.Elapsed.TotalSeconds - previewSince < 10; } }
         internal string CodexStatus { get; private set; }
         internal string ProgressStatus { get; private set; }
@@ -86,6 +90,7 @@ namespace ShinxWidget
         internal string FocusDetail { get; private set; }
         internal string BrowserDetail { get { return bridge.Status; } }
         internal string CareSummary { get { return care.Summary; } }
+        internal bool KeepCareStatsFull { get { return care.KeepStatsFull; } }
         internal string CareFeedback { get { return careFeedback; } }
         internal string PetState
         {
@@ -116,8 +121,9 @@ namespace ShinxWidget
             Settings = settings;
             chase = new ChaseGame(UseChaseTool);
             pet.PixelArt = settings.ClassicArt;
+            pet.StayInPlace = settings.Mode == PetMode.Rest;
             pet.Interaction += PetInteraction;
-            pet.Repositioned += ResetRoamingAnchor;
+            pet.Repositioned += PetRepositioned;
             pet.CareRequested += CareForPet;
             world.Changed += SyncCompanion;
             SyncCompanion();
@@ -130,6 +136,7 @@ namespace ShinxWidget
         {
             Settings = settings;
             pet.PixelArt = settings.ClassicArt;
+            pet.StayInPlace = settings.Mode == PetMode.Rest;
             RestartTracking();
         }
 
@@ -140,6 +147,7 @@ namespace ShinxWidget
                 Settings.RoamDiagonally != settings.RoamDiagonally || RoamArea.Center(Settings) != RoamArea.Center(settings);
             Settings = settings;
             pet.PixelArt = settings.ClassicArt;
+            pet.StayInPlace = settings.Mode == PetMode.Rest;
             if (!Settings.Celebrate || Settings.Mode == PetMode.Sleep)
             {
                 celebrateUntil = 0;
@@ -165,10 +173,15 @@ namespace ShinxWidget
             if (!bounds.IsEmpty) pet.MoveCenter(RoamArea.Clamp(bounds, pet.Center));
         }
 
-        internal void ResetRoamingAnchor()
+        private void PetRepositioned()
+        {
+            ResetRoamingAnchor(clampToArea: Settings.Mode != PetMode.Rest);
+        }
+
+        internal void ResetRoamingAnchor(bool clampToArea)
         {
             strollAnchor = null;
-            KeepInSelectedArea();
+            if (clampToArea) KeepInSelectedArea();
         }
 
         internal void WalkNow()
@@ -328,9 +341,17 @@ namespace ShinxWidget
             return false;
         }
 
-        private bool SaveCare()
+        internal void SetCareStats(bool keepFull, bool refill = false)
         {
-            try { care.Save(); return true; }
+            var updated = care.WithStatSettings(DateTimeOffset.UtcNow.ToUnixTimeSeconds(), keepFull, refill);
+            if (!SaveCare(updated)) return;
+            care = updated;
+            careFeedback = keepFull || refill ? "Shinx’s stats are full." : "Normal stat changes resumed.";
+        }
+
+        private bool SaveCare(PetCare updated = null)
+        {
+            try { (updated ?? care).Save(); return true; }
             catch (IOException) { careFeedback = "Couldn’t save Shinx’s care progress."; }
             catch (UnauthorizedAccessException) { careFeedback = "Couldn’t save Shinx’s care progress."; }
             return false;
@@ -434,7 +455,7 @@ namespace ShinxWidget
                         nextRoutine = now + random.Next(4, 8);
                         if (stage == Stage.Wandering)
                             ambientHop = random.Next(2) == 0 ? now + 2 : Double.PositiveInfinity;
-                        else
+                        else if (Settings.Mode != PetMode.Rest)
                             KeepInSelectedArea();
                         stage = Stage.Resting;
                         pet.Face(new Vector(0, 1));
@@ -519,6 +540,7 @@ namespace ShinxWidget
             int? chatGptPages = ChatGptPages;
             if (reportedPose != pose || reportedCodex != CodexStatus || reportedConnection != CodexConnected ||
                 reportedChatGptConnection != ChatGptConnected || reportedChatGptPages != chatGptPages ||
+                reportedChatGptWorking != ChatGptWorking || reportedChatGptSeen != ChatGptSeen ||
                 reportedUsage != WeeklyStatus || reportedUsageDetail != WeeklyDetail || reportedProgress != ProgressStatus ||
                 reportedCare != stats || reportedFeedback != careFeedback || reportedFocusDetail != FocusDetail ||
                 reportedBrowser != browserDetail)
@@ -528,6 +550,8 @@ namespace ShinxWidget
                 reportedConnection = CodexConnected;
                 reportedChatGptConnection = ChatGptConnected;
                 reportedChatGptPages = chatGptPages;
+                reportedChatGptWorking = ChatGptWorking;
+                reportedChatGptSeen = ChatGptSeen;
                 reportedUsage = WeeklyStatus;
                 reportedUsageDetail = WeeklyDetail;
                 reportedProgress = ProgressStatus;
@@ -612,7 +636,7 @@ namespace ShinxWidget
             if (!Settings.Celebrate || Settings.Mode == PetMode.Sleep || stage != Stage.Resting || pet.Busy ||
                 now < playUntil || now < careUntil || care.IsNapping)
                 return;
-            celebrateUntil = now + 0.72;
+            celebrateUntil = now + pet.HopDuration;
             pet.Celebrate();
         }
 
@@ -640,7 +664,7 @@ namespace ShinxWidget
             }
             if (Settings.Mode == PetMode.Rest)
             {
-                pet.SetPose(Settings.ClassicArt ? PetPose.Idle : PetPose.Rest);
+                pet.SetPose(PetPose.Rest);
                 return;
             }
             if (Previewing)
@@ -657,7 +681,7 @@ namespace ShinxWidget
             if (now >= ambientHop)
             {
                 ambientHop = Double.PositiveInfinity;
-                celebrateUntil = now + 0.72;
+                celebrateUntil = now + pet.HopDuration;
                 pet.Celebrate();
                 pet.SetPose(PetPose.Idle);
                 return;
@@ -814,7 +838,7 @@ namespace ShinxWidget
         {
             timer.Stop();
             pet.Interaction -= PetInteraction;
-            pet.Repositioned -= ResetRoamingAnchor;
+            pet.Repositioned -= PetRepositioned;
             pet.CareRequested -= CareForPet;
             world.Changed -= SyncCompanion;
             if (companion != null && !companion.Ended) companion.Close();

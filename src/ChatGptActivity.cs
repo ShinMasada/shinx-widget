@@ -47,6 +47,8 @@ namespace ShinxWidget
         private readonly HashSet<Guid> finished = new HashSet<Guid>();
         private readonly Queue<Guid> finishOrder = new Queue<Guid>();
         private readonly List<ActivityBubble> notices = new List<ActivityBubble>();
+        internal int WorkingCount { get { return replies.Count; } }
+        internal bool HasSeenReply { get; private set; }
 
         internal bool Receive(ChatGptUpdate update, double now)
         {
@@ -84,6 +86,7 @@ namespace ShinxWidget
             reply.Seen = now;
             reply.Phase = update.Phase;
             reply.Title = update.Title ?? reply.Title;
+            HasSeenReply = true;
             return false;
         }
 

@@ -144,10 +144,14 @@
                         <StackPanel>
                             <TextBlock x:Name="CareStats" Style="{StaticResource Section}" TextWrapping="Wrap" />
                             <TextBlock x:Name="CareNotice" Style="{StaticResource Hint}" />
+                            <WrapPanel Margin="0,10,0,0">
+                                <Button x:Name="RefillCareStats" Content="Refill stats to 100" Margin="0,0,12,0" />
+                                <CheckBox x:Name="KeepCareStatsFull" Content="Keep stats at 100" Foreground="#EBF1FC" VerticalAlignment="Center" />
+                            </WrapPanel>
                         </StackPanel>
                     </Border>
                     <TextBlock Style="{StaticResource Section}" Text="What should Shinx do?" />
-                    <TextBlock Style="{StaticResource Hint}" Text="Choose what Shinx does between focus actions." Margin="0,0,0,12" />
+                    <TextBlock Style="{StaticResource Hint}" Text="Choose what Shinx does between focus actions. Shift-click Shinx to toggle Rest in place." Margin="0,0,0,12" />
                     <Border Background="#1A2A42" CornerRadius="10" Padding="14">
                         <StackPanel>
                             <RadioButton x:Name="Automatic" GroupName="PetMode" Content="Take short strolls automatically" Foreground="#EBF1FC" Padding="6,2" />

@@ -16,12 +16,11 @@ namespace ShinxWidget
         public double Energy { get; set; }
         public long UpdatedAt { get; set; }
         public long NapUntil { get; set; }
+        public bool KeepStatsFull { get; set; }
 
         public PetCare()
         {
-            Fullness = 75;
-            Mood = 75;
-            Energy = 85;
+            RefillStats();
             UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         }
 
@@ -32,7 +31,11 @@ namespace ShinxWidget
                 if (File.Exists(FilePath))
                 {
                     var saved = new JavaScriptSerializer().Deserialize<PetCare>(File.ReadAllText(FilePath));
-                    if (saved != null) return saved;
+                    if (saved != null)
+                    {
+                        if (saved.KeepStatsFull) saved.RefillStats();
+                        return saved;
+                    }
                 }
             }
             catch (IOException) { }
@@ -57,13 +60,30 @@ namespace ShinxWidget
         internal void Advance(long now)
         {
             if (now <= UpdatedAt) return;
-            double hours = Math.Min(72 * 3600, now - (double)UpdatedAt) / 3600;
-            double napping = Math.Max(0, Math.Min(now, NapUntil) - (double)UpdatedAt);
-            Fullness = Bound(Fullness - 5 * hours);
-            Mood = Bound(Mood - 3 * hours);
-            Energy = Bound(Energy - 2 * hours + Math.Min(NapSeconds, napping) * (30.0 / NapSeconds));
+            if (!KeepStatsFull)
+            {
+                double hours = Math.Min(72 * 3600, now - (double)UpdatedAt) / 3600;
+                double napping = Math.Max(0, Math.Min(now, NapUntil) - (double)UpdatedAt);
+                Fullness = Bound(Fullness - 5 * hours);
+                Mood = Bound(Mood - 3 * hours);
+                Energy = Bound(Energy - 2 * hours + Math.Min(NapSeconds, napping) * (30.0 / NapSeconds));
+            }
             UpdatedAt = now;
             if (NapUntil <= now) NapUntil = 0;
+        }
+
+        private void RefillStats()
+        {
+            Fullness = Mood = Energy = 100;
+        }
+
+        internal PetCare WithStatSettings(long now, bool keepFull, bool refill)
+        {
+            var updated = (PetCare)MemberwiseClone();
+            updated.Advance(now);
+            updated.KeepStatsFull = keepFull;
+            if (keepFull || refill) updated.RefillStats();
+            return updated;
         }
 
         internal string Apply(CareAction action, long now)
@@ -79,7 +99,7 @@ namespace ShinxWidget
                     if (Energy < 15) return "Shinx is too tired to play";
                     NapUntil = 0;
                     Mood = Bound(Mood + 22);
-                    Energy = Bound(Energy - 15);
+                    if (!KeepStatsFull) Energy = Bound(Energy - 15);
                     return "Shinx played with you";
                 case CareAction.Nap:
                     if (IsNapping) return "Shinx is already napping";

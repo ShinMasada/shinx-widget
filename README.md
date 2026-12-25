@@ -19,12 +19,14 @@ Settings opens when you launch the executable. To reopen it, double-click Shinx,
 
 - To quit, right-click Shinx or its tray icon and choose **Exit Shinx Widget**. The same button is at the bottom of Settings.
 - In **Focus rules**, enter one executable per line under **Desktop apps**, such as `steam.exe`, or use **Browse for an app**. Set the delay and choose **Start focus**. The Focus rules panel shows a match countdown and the last close request. Switching windows or clicking Shinx during the approach interrupts it. Focus starts off each time you launch the widget.
-- In **Shinx behavior**, choose automatic strolls, rest in place, or sleep in place between focus actions. Shinx faces forward when idle in classic pixel art. **Walk now** starts a short stroll. **Bring Shinx back** returns it to your drawn area or to the bottom corner of your current monitor. Uncheck **Use classic pixel art** for high-resolution stationary poses and softened walking frames.
+- In **Shinx behavior**, choose automatic strolls, rest in place, or sleep in place between focus actions. Hold **Shift** and click Shinx to switch between resting and roaming. The padlock marks Rest in place, and you can still drag Shinx to a new spot. **Walk now** starts a short stroll. Shinx starts in your drawn roaming area or near the top-right of the monitor with your pointer. **Bring Shinx back** uses the same placement. Uncheck **Use classic pixel art** for high-resolution stationary poses and softened walking frames.
 - Under **Desktop roaming area**, choose **Draw area on screen** to drag out a fixed rectangle, or use **Follow Shinx’s spot** to center roaming around where you place Shinx. Set the width and height and choose **Save roaming**. Turn on **Roam anywhere inside the rectangle** for a mix of short horizontal and angled strolls. Leave it off for short horizontal strolls. Focus chases still reach their targets.
 
 ## Care for Shinx
 
 Hover over Shinx or click it to open **Feed**, **Play**, **Nap**, and **World**. Feed picks a random berry type from the ones you have and restores fullness. In World, you can choose a specific berry. Play raises mood, spends energy, and starts a few seconds of happy hops. A short nap restores energy. Settings shows the three stats under **Shinx behavior**. Shinx remembers them and finishes any remaining nap time when you reopen the app.
+
+New pets start with full stats. In **Settings → Shinx behavior**, **Refill stats to 100** tops up fullness, mood, and energy once. Turn on **Keep stats at 100** to pause natural decay and play without an energy cost. Turn it off to resume normal care.
 
 ## Explore Shinx’s World
 
@@ -52,9 +54,11 @@ While a local turn is active, **Show weekly Codex usage while working** adds the
 
 Install the Shinx extension in the Chrome or Edge profile where you use ChatGPT.com. Open `chrome://extensions` or `edge://extensions`, enable **Developer mode**, and use **Load unpacked** to select the repo’s `browser` folder. Use **Reload** on the extension card after updates, then refresh any open ChatGPT.com tabs.
 
-In **Settings → AI activity**, enable **Show activity above Shinx** and **Show ChatGPT.com replies**. If the browser is disconnected, choose **Connect browser** and click the extension’s toolbar icon. Once Shinx shows **Watching 1 ChatGPT.com tab**, send a prompt. If it still asks you to refresh the page, check that the extension has access to ChatGPT.com in that profile.
+In **Settings → AI activity**, enable **Show activity above Shinx** and **Show ChatGPT.com replies**. If the browser is disconnected, choose **Connect browser** and click the extension’s toolbar icon. Send a prompt once Shinx shows **Watching 1 ChatGPT.com tab**. The same line shows how many replies are in progress. If Shinx asks you to refresh the page, check the extension’s access to ChatGPT.com in that profile.
 
 Each active ChatGPT.com conversation and each Codex chat with the Shinx hooks gets its own bubble and timer. Shinx uses the browser tab title or the Codex project folder to identify the task when available. It keeps tracking replies in background tabs and briefly shows each reply’s final time once it finishes. The extension sends the tab title, reply phase, start time, and a generated identifier to the local widget.
+
+The browser extension also detects when a ChatGPT.com reply request starts and ends. This lets it show a timer if the page uses a different control layout. It does not read network request or response bodies.
 
 You can open or restart Shinx while a reply is running. The extension reconnects automatically and carries over its original timer. If the extension itself first sees the reply mid-stream, the bubble shows time since detection.
 
