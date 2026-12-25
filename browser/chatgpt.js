@@ -1,10 +1,22 @@
 "use strict";
 
 (() => {
-  const stopSelector = 'button[data-testid="stop-button"], button[aria-label="Stop generating" i], button[aria-label="Stop streaming" i]';
+  const buttonSelector = 'button, [role="button"]';
+  const stopSelector = [
+    '[data-testid="stop-button"]',
+    '[data-testid="composer-stop-button"]',
+    '[data-testid="fruit-juice-stop-button"]',
+    '#composer-submit-button[aria-label^="Stop" i]',
+    'button[aria-label="Stop generating" i]',
+    'button[aria-label="Stop streaming" i]',
+    'button[aria-label="Stop response" i]',
+    'button[aria-label="Stop generating response" i]',
+    'button[title="Stop generating" i]'
+  ].join(", ");
   const sendSelector = 'button[data-testid="send-button"], button[aria-label="Send prompt" i]';
   const replySelector = '[data-message-author-role="assistant"]';
   const answerSelector = '.markdown, [data-testid="message-content"]';
+  const streamingSelector = '[data-is-streaming="true"], [data-streaming="true"], .result-streaming';
   let port;
   let request;
   let scheduled;
@@ -17,14 +29,37 @@
     return message?.querySelector(answerSelector)?.firstChild ?? null;
   }
 
-  function visibleStop() {
-    return Array.from(document.querySelectorAll(stopSelector)).find(element =>
-      element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible");
+  function visible(element) {
+    return element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible";
   }
 
-  function phase() {
+  function visibleStop() {
+    return Array.from(document.querySelectorAll(stopSelector)).find(visible);
+  }
+
+  function currentTurn() {
     const turns = document.querySelectorAll('[data-testid^="conversation-turn-"]');
-    const turn = turns[turns.length - 1];
+    return turns[turns.length - 1];
+  }
+
+  function labelFor(button) {
+    return (button.getAttribute("aria-label") || button.textContent).trim();
+  }
+
+  function waitingForApproval(turn) {
+    const areas = turn ? [turn] : [];
+    if (request) areas.push(...document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]'));
+    return areas.some(area => {
+      const labels = Array.from(area.querySelectorAll(buttonSelector)).filter(button =>
+        visible(button) && !button.disabled && button.getAttribute("aria-disabled") !== "true").map(labelFor);
+      const canReject = labels.some(label => /^(deny|decline|reject|don['’]t allow|do not allow)$/i.test(label));
+      const canCancel = canReject || labels.some(label => /^cancel$/i.test(label));
+      const canAllow = labels.some(label => /^(approve|allow|allow once|always allow|approve once|grant access)$/i.test(label));
+      return (canAllow && canCancel) || (canReject && labels.some(label => /^confirm(?: action)?$/i.test(label)));
+    });
+  }
+
+  function phase(turn) {
     const indicators = turn?.querySelectorAll('[role="status"], [aria-live="polite"], button[aria-label]') ?? [];
     for (const indicator of indicators) {
       if (!indicator.getClientRects().length || indicator.closest(answerSelector)) continue;
@@ -34,21 +69,33 @@
       if (/^searching(?: the web)?[.…]*$/i.test(label)) return "searching";
     }
     const answer = lastAnswer();
-    return (answer && answer !== previousAnswer) || request.phase === "writing" ? "writing" : "thinking";
+    const writing = answer && (answer !== previousAnswer || (request.startedLate && turn?.contains(answer)));
+    return writing || request.phase === "writing" ? "writing" : "thinking";
+  }
+
+  function connectPage() {
+    if (port) return;
+    try {
+      const channel = chrome.runtime.connect({ name: "shinx-chatgpt" });
+      port = channel;
+      channel.onDisconnect.addListener(() => {
+        void chrome.runtime.lastError;
+        if (port !== channel) return;
+        port = undefined;
+        if (request) setTimeout(() => inspect(true), 1000);
+      });
+      channel.onMessage.addListener(message => {
+        if (port === channel && message?.type === "shinx-chatgpt-sync") inspect(true);
+      });
+    } catch { port = undefined; }
   }
 
   function send(status) {
-    if (!port) {
-      try {
-        const channel = chrome.runtime.connect({ name: "shinx-chatgpt" });
-        port = channel;
-        channel.onDisconnect.addListener(() => {
-          void chrome.runtime.lastError;
-          if (port === channel) port = undefined;
-        });
-      } catch { return; }
+    connectPage();
+    try {
+      port?.postMessage({ id: request.id, startedAt: request.startedAt, startedLate: request.startedLate,
+        phase: status, title: request.title });
     }
-    try { port.postMessage({ id: request.id, startedAt: request.startedAt, phase: status, title: request.title }); }
     catch { port = undefined; }
   }
 
@@ -58,7 +105,7 @@
     previousAnswer = lastAnswer();
   }
 
-  function inspect(heartbeat = false) {
+  function inspect(heartbeat = false, initial = false) {
     const nextPath = location.pathname;
     const switchingChat = path !== nextPath && request && (/\/c\//.test(path) || !/\/c\//.test(nextPath));
     path = nextPath;
@@ -68,10 +115,13 @@
       return;
     }
 
-    if (visibleStop()) {
-      if (!request) request = { id: crypto.randomUUID(), startedAt: Date.now() };
+    const turn = currentTurn();
+    const needsApproval = waitingForApproval(turn);
+    const isStreaming = turn && (turn.matches(streamingSelector) || turn.querySelector(streamingSelector));
+    if (needsApproval || visibleStop() || isStreaming) {
+      if (!request) request = { id: crypto.randomUUID(), startedAt: Date.now(), startedLate: initial };
       request.missingSince = undefined;
-      const nextPhase = phase();
+      const nextPhase = needsApproval ? "approval" : phase(turn);
       const title = document.title === "ChatGPT" ? undefined : document.title.trim().slice(0, 140) || undefined;
       const titleChanged = request.title !== title;
       request.title = title;
@@ -95,17 +145,27 @@
     }, 80);
   }).observe(document.documentElement, {
     subtree: true, childList: true, attributes: true,
-    attributeFilter: ["aria-label", "aria-hidden", "data-testid", "class", "hidden"]
+    attributeFilter: ["aria-label", "aria-hidden", "aria-disabled", "data-testid", "data-is-streaming",
+      "data-streaming", "class", "hidden", "title", "open", "disabled"]
   });
   document.addEventListener("click", event => {
     if (!request) return;
     if (event.target.closest?.(stopSelector)) request.stopped = true;
-    else if (event.target.closest?.(sendSelector) && !visibleStop())
+    else if (event.target.closest?.(sendSelector) && !visibleStop() && !waitingForApproval(currentTurn()))
       finish(request.stopped ? "stopped" : "ready");
   }, true);
-  document.addEventListener("visibilitychange", () => inspect(true));
+  function sync() {
+    connectPage();
+    inspect(true);
+  }
+
+  chrome.runtime.onMessage.addListener(message => {
+    if (message?.type === "shinx-chatgpt-sync") sync();
+  });
+  document.addEventListener("visibilitychange", sync);
   window.addEventListener("pagehide", () => { if (request) finish("cleared"); });
-  window.addEventListener("pageshow", () => inspect(true));
+  window.addEventListener("pageshow", sync);
   setInterval(() => { if (request) inspect(true); }, 8000);
-  inspect();
+  connectPage();
+  inspect(false, true);
 })();

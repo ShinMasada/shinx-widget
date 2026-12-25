@@ -50,9 +50,15 @@ While a local turn is active, **Show weekly Codex usage while working** adds the
 
 ## Show ChatGPT.com activity
 
-Reload the Shinx extension in Chrome or Edge after updating the widget, then refresh any open ChatGPT.com tabs. If **Settings → AI activity** shows the browser is disconnected, choose **Connect browser** and click the extension’s toolbar icon. **Show ChatGPT.com replies** is enabled by default.
+Install the Shinx extension in the Chrome or Edge profile where you use ChatGPT.com. Open `chrome://extensions` or `edge://extensions`, enable **Developer mode**, and use **Load unpacked** to select the repo’s `browser` folder. Use **Reload** on the extension card after updates, then refresh any open ChatGPT.com tabs.
+
+In **Settings → AI activity**, enable **Show activity above Shinx** and **Show ChatGPT.com replies**. If the browser is disconnected, choose **Connect browser** and click the extension’s toolbar icon. Once Shinx shows **Watching 1 ChatGPT.com tab**, send a prompt. If it still asks you to refresh the page, check that the extension has access to ChatGPT.com in that profile.
 
 Each active ChatGPT.com conversation and each Codex chat with the Shinx hooks gets its own bubble and timer. Shinx uses the browser tab title or the Codex project folder to identify the task when available. It keeps tracking replies in background tabs and briefly shows each reply’s final time once it finishes. The extension sends the tab title, reply phase, start time, and a generated identifier to the local widget.
+
+You can open or restart Shinx while a reply is running. The extension reconnects automatically and carries over its original timer. If the extension itself first sees the reply mid-stream, the bubble shows time since detection.
+
+A bubble turns red when Codex or ChatGPT.com is waiting for approval. Respond to the approval request in the original chat.
 
 ## Close browser tabs
 

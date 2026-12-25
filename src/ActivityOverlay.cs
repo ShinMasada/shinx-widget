@@ -86,6 +86,8 @@ namespace ShinxWidget
             private static readonly Brush Dark = Ink(26, 37, 65);
             private static readonly Brush Gold = Ink(255, 218, 104);
             private static readonly Brush Blue = Ink(138, 225, 245);
+            private static readonly Brush AlertFill = Ink(107, 23, 37);
+            private static readonly Brush AlertEdge = Ink(255, 127, 143);
             private static readonly Brush Soft = Ink(217, 230, 247);
             private static readonly Typeface Regular = new Typeface("Segoe UI");
             private static readonly Typeface Strong = new Typeface("Segoe UI Semibold");
@@ -97,7 +99,7 @@ namespace ShinxWidget
             private struct Display
             {
                 internal string Title, Status, Progress, Usage;
-                internal bool Web;
+                internal bool Web, AwaitingApproval;
             }
 
             internal void Update(ActivityBubble[] bubbles, bool showProgress, double cardWidth, double cardHeight,
@@ -127,7 +129,7 @@ namespace ShinxWidget
                         title = bubble.Source + " " + index + (bubble.Context == null ? "" : " · " + bubble.Context);
                     }
                     next[i] = new Display { Title = title, Status = bubble.Status, Web = bubble.Source == "ChatGPT",
-                        Progress = showProgress ? bubble.Progress : null, Usage = bubble.Usage };
+                        AwaitingApproval = bubble.AwaitingApproval, Progress = showProgress ? bubble.Progress : null, Usage = bubble.Usage };
                 }
                 if (width == cardWidth && height == cardHeight && rows == rowsPerColumn && above == abovePet &&
                     cards.SequenceEqual(next)) return;
@@ -148,8 +150,8 @@ namespace ShinxWidget
                     double x = (i / rows) * (width + Gap);
                     int row = i % rows;
                     double y = (above ? rows - row - 1 : row) * (height + Gap);
-                    var accent = card.Web ? Blue : Gold;
-                    context.DrawRoundedRectangle(Dark, new Pen(accent, 1),
+                    var accent = card.AwaitingApproval ? AlertEdge : (card.Web ? Blue : Gold);
+                    context.DrawRoundedRectangle(card.AwaitingApproval ? AlertFill : Dark, new Pen(accent, 1),
                         new Rect(x + 0.5, y + 0.5, width - 1, height - 1), 8, 8);
                     DrawLine(context, card.Title, Strong, 10, accent, x + 10, y + 5, dpi);
                     DrawLine(context, card.Status, Strong, 12, Brushes.White, x + 10, y + 19, dpi);

@@ -239,7 +239,7 @@ namespace ShinxWidget
             {
                 string elapsed = ElapsedTime(now - turn.Started);
                 bubbles.Add(new ActivityBubble { Key = turn.Sequence.ToString(), Source = "Codex", Context = turn.Project, Started = turn.Started,
-                    Status = Status(turn), Usage = turn == current ? usage : null, Progress = turn.PlanTotal > 0
+                    Status = Status(turn), AwaitingApproval = turn.Waiting, Usage = turn == current ? usage : null, Progress = turn.PlanTotal > 0
                         ? turn.PlanDone + "/" + turn.PlanTotal + " steps · " + elapsed : elapsed + " elapsed" });
             }
         }

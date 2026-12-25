@@ -41,9 +41,17 @@ namespace ShinxWidget
             new ConcurrentDictionary<NamedPipeServerStream, string>();
         internal readonly ConcurrentQueue<CodexUpdate> CodexUpdates = new ConcurrentQueue<CodexUpdate>();
         internal readonly ConcurrentQueue<ChatGptUpdate> ChatGptUpdates = new ConcurrentQueue<ChatGptUpdate>();
-        private readonly ConcurrentDictionary<NamedPipeServerStream, byte> chatGptConnections =
-            new ConcurrentDictionary<NamedPipeServerStream, byte>();
+        private readonly ConcurrentDictionary<NamedPipeServerStream, int> chatGptConnections =
+            new ConcurrentDictionary<NamedPipeServerStream, int>();
         internal bool ChatGptConnected { get { return !chatGptConnections.IsEmpty; } }
+        internal int? ChatGptPageCount
+        {
+            get
+            {
+                var counts = chatGptConnections.Values.Where(count => count >= 0).ToArray();
+                return counts.Length == 0 ? (int?)null : counts.Sum();
+            }
+        }
         private readonly object listenerLock = new object();
         private NamedPipeServerStream listener;
         private volatile bool disposed;
@@ -143,10 +151,19 @@ namespace ShinxWidget
                         return;
                     }
                     object role, browser, reason;
-                    if (CodexUpdate.Read(data, "type") == "chatgpt")
+                    string type = CodexUpdate.Read(data, "type");
+                    if (type == "chatgpt")
                     {
                         var update = ChatGptUpdate.FromPipe(data, stream);
                         if (update != null && chatGptConnections.ContainsKey(stream)) ChatGptUpdates.Enqueue(update);
+                        continue;
+                    }
+                    if (type == "chatgpt-pages")
+                    {
+                        object count;
+                        if (chatGptConnections.ContainsKey(stream) && data.TryGetValue("count", out count) &&
+                            count is int && (int)count >= 0 && (int)count <= 100000)
+                            chatGptConnections[stream] = (int)count;
                         continue;
                     }
                     if (data != null && data.TryGetValue("type", out role) && data.TryGetValue("browser", out browser) &&
@@ -164,8 +181,8 @@ namespace ShinxWidget
                         {
                             object supportsChatGpt;
                             if (data.TryGetValue("chatgpt", out supportsChatGpt) && Equals(supportsChatGpt, true) &&
-                                chatGptConnections.TryAdd(stream, 0))
-                                WriteFrame(stream, Utf8.GetBytes("{\"type\":\"chatgpt-supported\"}"));
+                                chatGptConnections.TryAdd(stream, -1))
+                                WriteFrame(stream, Utf8.GetBytes("{\"type\":\"chatgpt-supported\",\"pageStatus\":true}"));
                             continue;
                         }
                     }
@@ -190,7 +207,7 @@ namespace ShinxWidget
                 string name;
                 browsers.TryRemove(stream, out name);
                 inactiveReasons.TryRemove(stream, out name);
-                byte removedConnection;
+                int removedConnection;
                 if (chatGptConnections.TryRemove(stream, out removedConnection))
                     ChatGptUpdates.Enqueue(new ChatGptUpdate { Connection = stream });
                 stream.Dispose();

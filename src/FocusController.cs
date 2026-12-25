@@ -68,6 +68,7 @@ namespace ShinxWidget
         private string reportedPose, reportedCodex, reportedUsage, reportedUsageDetail, reportedProgress, reportedCare, reportedFeedback;
         private bool reportedConnection;
         private bool reportedChatGptConnection;
+        private int? reportedChatGptPages;
         private NativeWindow previousForeground;
         private string processName = String.Empty;
         private string lastFocusResult, reportedFocusDetail, reportedBrowser;
@@ -76,6 +77,7 @@ namespace ShinxWidget
         internal bool Active { get; private set; }
         internal bool CodexConnected { get { return codex.Connected; } }
         internal bool ChatGptConnected { get { return bridge.ChatGptConnected; } }
+        internal int? ChatGptPages { get { return bridge.ChatGptPageCount; } }
         internal bool Previewing { get { return clock.Elapsed.TotalSeconds - previewSince < 10; } }
         internal string CodexStatus { get; private set; }
         internal string ProgressStatus { get; private set; }
@@ -514,8 +516,9 @@ namespace ShinxWidget
             string stats = CareSummary;
             FocusDetail = Active ? TargetStatus(now) : "Start focus to watch the app or tab you’re using.";
             string browserDetail = BrowserDetail;
+            int? chatGptPages = ChatGptPages;
             if (reportedPose != pose || reportedCodex != CodexStatus || reportedConnection != CodexConnected ||
-                reportedChatGptConnection != ChatGptConnected ||
+                reportedChatGptConnection != ChatGptConnected || reportedChatGptPages != chatGptPages ||
                 reportedUsage != WeeklyStatus || reportedUsageDetail != WeeklyDetail || reportedProgress != ProgressStatus ||
                 reportedCare != stats || reportedFeedback != careFeedback || reportedFocusDetail != FocusDetail ||
                 reportedBrowser != browserDetail)
@@ -524,6 +527,7 @@ namespace ShinxWidget
                 reportedCodex = CodexStatus;
                 reportedConnection = CodexConnected;
                 reportedChatGptConnection = ChatGptConnected;
+                reportedChatGptPages = chatGptPages;
                 reportedUsage = WeeklyStatus;
                 reportedUsageDetail = WeeklyDetail;
                 reportedProgress = ProgressStatus;
@@ -570,8 +574,11 @@ namespace ShinxWidget
             double previewAge = now - previewSince;
             if (bubbles.Count == 0 && previewAge < 10)
             {
+                bool previewApproval = previewAge >= 2 && previewAge < 4;
                 bubbles.Add(new ActivityBubble { Source = "Codex", Context = "Preview", Started = previewSince,
-                    Status = previewAge < 2.5 ? "Thinking…" : (previewAge < 5 ? "Editing files…" : "Reply ready!"),
+                    Status = previewAge < 2 ? "Thinking…" :
+                        (previewApproval ? "Waiting for approval…" : (previewAge < 5 ? "Editing files…" : "Reply ready!")),
+                    AwaitingApproval = previewApproval,
                     Progress = previewAge < 5 ? CodexActivity.ElapsedTime(previewAge) + " elapsed" : "0:05 total",
                     Finished = previewAge < 5 ? (double?)null : previewSince + 5 });
                 if (Settings.ShowChatGpt && previewAge >= 1)

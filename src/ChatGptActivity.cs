@@ -9,11 +9,12 @@ namespace ShinxWidget
         internal object Connection;
         internal Guid Id;
         internal long StartedAt;
+        internal bool StartedLate;
         internal string Phase, Title;
 
         internal static ChatGptUpdate FromPipe(Dictionary<string, object> data, object connection)
         {
-            object idValue, startedValue;
+            object idValue, startedValue, lateValue;
             Guid id;
             if (!data.TryGetValue("id", out idValue) || !Guid.TryParseExact(idValue as string, "D", out id) ||
                 !data.TryGetValue("startedAt", out startedValue) || !(startedValue is long)) return null;
@@ -22,9 +23,10 @@ namespace ShinxWidget
             string phase = CodexUpdate.Read(data, "phase");
             switch (phase)
             {
-                case "thinking": case "searching": case "researching": case "writing":
+                case "thinking": case "searching": case "researching": case "writing": case "approval":
                 case "ready": case "stopped": case "cleared":
                     return new ChatGptUpdate { Connection = connection, Id = id, StartedAt = started, Phase = phase,
+                        StartedLate = data.TryGetValue("startedLate", out lateValue) && Equals(lateValue, true),
                         Title = ActivityBubble.ContextLabel(CodexUpdate.Read(data, "title")) };
                 default: return null;
             }
@@ -37,6 +39,7 @@ namespace ShinxWidget
         {
             internal object Connection;
             internal double Started, Seen;
+            internal bool StartedLate;
             internal string Phase, Title;
         }
 
@@ -67,14 +70,14 @@ namespace ShinxWidget
                 if (finishOrder.Count > 64) finished.Remove(finishOrder.Dequeue());
                 notices.Add(new ActivityBubble { Key = update.Id.ToString(), Source = "ChatGPT", Context = update.Title ?? reply.Title,
                     Started = reply.Started, Finished = now, Status = update.Phase == "ready" ? "Reply ready!" : "Stopped",
-                    Progress = CodexActivity.ElapsedTime(now - reply.Started) + " total" });
+                    Progress = CodexActivity.ElapsedTime(now - reply.Started) + (reply.StartedLate ? " tracked" : " total") });
                 return update.Phase == "ready";
             }
 
             if (reply == null)
             {
                 var age = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - update.StartedAt;
-                reply = new Reply { Started = now - Math.Max(0, age) / 1000.0 };
+                reply = new Reply { Started = now - Math.Max(0, age) / 1000.0, StartedLate = update.StartedLate };
                 replies.Add(update.Id, reply);
             }
             reply.Connection = update.Connection;
@@ -96,6 +99,7 @@ namespace ShinxWidget
         {
             switch (reply.Phase)
             {
+                case "approval": return "Waiting for approval…";
                 case "searching": return "Searching the web…";
                 case "researching": return "Researching…";
                 case "writing": return "Writing a reply…";
@@ -110,7 +114,8 @@ namespace ShinxWidget
             {
                 var reply = entry.Value;
                 bubbles.Add(new ActivityBubble { Key = entry.Key.ToString(), Source = "ChatGPT", Context = reply.Title,
-                    Started = reply.Started, Status = Status(reply), Progress = CodexActivity.ElapsedTime(now - reply.Started) + " elapsed" });
+                    Started = reply.Started, Status = Status(reply), AwaitingApproval = reply.Phase == "approval",
+                    Progress = CodexActivity.ElapsedTime(now - reply.Started) + (reply.StartedLate ? " since detected" : " elapsed") });
             }
         }
     }

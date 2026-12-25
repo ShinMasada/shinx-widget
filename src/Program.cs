@@ -190,8 +190,7 @@ namespace ShinxWidget
             Setting<TextBlock>("PetState").Text = "Shinx is " + focus.PetState.ToLowerInvariant();
             Setting<TextBlock>("CodexState").Text = focus.CodexStatus ??
                 (focus.CodexConnected || focus.ChatGptConnected ? "Connected · Idle" : "Waiting for activity");
-            Setting<TextBlock>("ChatGptConnection").Text = focus.ChatGptConnected ? "ChatGPT.com browser connection ready."
-                : browserSetup ?? "ChatGPT.com uses the Shinx extension in Chrome or Edge.";
+            Setting<TextBlock>("ChatGptConnection").Text = ChatGptConnectionStatus();
             var weekly = Setting<TextBlock>("WeeklyState");
             weekly.Text = focus.WeeklyStatus;
             weekly.Visibility = focus.WeeklyStatus == null ? Visibility.Collapsed : Visibility.Visible;
@@ -203,6 +202,18 @@ namespace ShinxWidget
             progress.Visibility = focus.ProgressStatus == null ? Visibility.Collapsed : Visibility.Visible;
             Setting<TextBlock>("CareStats").Text = focus.CareSummary;
             Setting<TextBlock>("CareNotice").Text = focus.CareFeedback ?? "Hover over Shinx to feed, play, or nap.";
+        }
+
+        private string ChatGptConnectionStatus()
+        {
+            if (!focus.Settings.ShowCodex || !focus.Settings.ShowChatGpt)
+                return "Enable Show activity above Shinx and Show ChatGPT.com replies below.";
+            if (!focus.ChatGptConnected)
+                return browserSetup ?? "Load the Shinx extension in Chrome or Edge, then select Connect browser.";
+            int? pages = focus.ChatGptPages;
+            if (!pages.HasValue) return "Browser connected. Reload the Shinx extension to check ChatGPT.com tab access.";
+            if (pages == 0) return "Browser connected. Open or refresh ChatGPT.com and check the Shinx extension’s site access.";
+            return "Watching " + pages + (pages == 1 ? " ChatGPT.com tab." : " ChatGPT.com tabs.") + " Send a prompt to test.";
         }
 
         internal void ShowSettings()

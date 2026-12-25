@@ -8,6 +8,7 @@ namespace ShinxWidget
         internal string Key, Source, Context, Status, Progress, Usage;
         internal double Started;
         internal double? Finished;
+        internal bool AwaitingApproval;
 
         internal string Title { get { return Context == null ? Source : Source + " · " + Context; } }
 
