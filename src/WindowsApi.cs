@@ -78,6 +78,8 @@ namespace ShinxWidget
         [DllImport("user32.dll")]
         private static extern bool GetCursorPos(out CursorPoint point);
         [DllImport("user32.dll")]
+        private static extern bool SetCursorPos(int x, int y);
+        [DllImport("user32.dll")]
         private static extern IntPtr MonitorFromPoint(CursorPoint point, int flags);
         [DllImport("user32.dll")]
         private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
@@ -96,8 +98,6 @@ namespace ShinxWidget
         private static extern uint GetDpiForWindow(IntPtr window);
         [DllImport("dwmapi.dll")]
         private static extern int DwmGetWindowAttribute(IntPtr window, uint attribute, out Rectangle rectangle, int size);
-        [DllImport("user32.dll")]
-        internal static extern bool DestroyIcon(IntPtr icon);
 
         internal static NativeWindow Foreground()
         {
@@ -191,12 +191,25 @@ namespace ShinxWidget
             return new Point(point.X, point.Y);
         }
 
+        internal static void MoveCursor(Point point)
+        {
+            SetCursorPos((int)point.X, (int)point.Y);
+        }
+
         internal static Rectangle WorkArea(Point point)
         {
             var monitor = MonitorFromPoint(new CursorPoint { X = (int)point.X, Y = (int)point.Y }, MonitorDefaultToNearest);
             var info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
             GetMonitorInfo(monitor, ref info);
             return info.Work;
+        }
+
+        internal static Point ClampToWorkArea(Point point, Rectangle work, double margin)
+        {
+            double horizontal = Math.Min(margin, work.Width / 2.0);
+            double vertical = Math.Min(margin, work.Height / 2.0);
+            return new Point(Math.Max(work.Left + horizontal, Math.Min(work.Right - horizontal, point.X)),
+                Math.Max(work.Top + vertical, Math.Min(work.Bottom - vertical, point.Y)));
         }
 
         internal static void ConfigureOverlay(IntPtr window, bool clickThrough = false)

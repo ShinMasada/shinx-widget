@@ -101,7 +101,7 @@ namespace ShinxWidget
         private readonly List<Friendship> friendships = new List<Friendship>();
         private readonly List<Button> clearingButtons = new List<Button>();
         private Visitor selected = WorldCatalog.Lead;
-        private Visitor desktopFriend;
+        private IReadOnlyList<Visitor> desktopFriends;
         private int clearing;
         private WorldPage page;
         private bool rebuildingPouch;
@@ -120,9 +120,10 @@ namespace ShinxWidget
         {
             this.state = state;
             this.focus = focus;
-            desktopFriend = state.DesktopFriend;
+            desktopFriends = state.DesktopFriends;
             using (var source = Assembly.GetExecutingAssembly().GetManifestResourceStream("ShinxWidget.World.xaml"))
                 window = (Window)XamlReader.Load(source);
+            window.Icon = SpriteClip.WindowIcon;
             map = Part<Canvas>("Meadow");
             map.Background = Brushes.Transparent;
             map.MouseLeftButtonDown += delegate(object sender, System.Windows.Input.MouseButtonEventArgs e)
@@ -150,8 +151,14 @@ namespace ShinxWidget
             Part<Button>("Explore").Click += delegate { ShowPage(WorldPage.Explore); };
             Part<Button>("Dex").Click += delegate { ShowPage(WorldPage.Dex); };
             Part<Button>("Gift").Click += delegate { Gift(); };
-            Part<Button>("BringFriend").Click += delegate { ChangeDesktopFriend(selected); };
-            Part<Button>("ReturnFriend").Click += delegate { ChangeDesktopFriend(null); };
+            Part<Button>("BringFriend").Click += delegate { BringDesktopFriend(); };
+            Part<Button>("ReturnFriend").Click += delegate { ChooseFriendToReturn(); };
+            Part<Button>("ReturnAllFriends").Click += delegate
+            {
+                try { state.ReturnAllDesktopFriends(); }
+                catch (IOException) { Status("Couldn’t send the friends back to World."); }
+                catch (UnauthorizedAccessException) { Status("Couldn’t send the friends back to World."); }
+            };
             Part<Button>("Greet").Click += delegate
             {
                 var actor = actors.First(item => item.Visitor == selected);
@@ -248,7 +255,7 @@ namespace ShinxWidget
             for (int i = 0; i < BushSpots.Length; i++) AddBush(i);
             lead = AddActor(WorldCatalog.Lead, new Point(473, 273));
             foreach (var visitor in WorldCatalog.Encounter(clearing, VisitorSlots, random, IsFriend, invited,
-                focus.Settings.ShinyEncounters ? focus.Settings.ShinyDenominator : 0, desktopFriend))
+                focus.Settings.ShinyEncounters ? focus.Settings.ShinyDenominator : 0, desktopFriends))
                 AddActor(visitor);
             Select(WorldCatalog.Lead);
             Status(ByOcean ? "Meet visitors on the beach and in the shallows. Click a berry bush to send Shinx over." :
@@ -526,59 +533,91 @@ namespace ShinxWidget
         private void UpdateCompanionControls()
         {
             var bring = Part<Button>("BringFriend");
-            bool canBring = IsFriend(selected) && selected != desktopFriend;
+            bool canBring = IsFriend(selected) && !desktopFriends.Contains(selected);
             bring.Visibility = canBring ? Visibility.Visible : Visibility.Collapsed;
             bring.IsEnabled = canBring && !flights.Any(flight => flight.Target != null && flight.Target.Visitor == selected && flight.NewFriend) &&
                 !friendships.Any(friendship => friendship.Friend.Visitor == selected);
-            Part<Button>("ReturnFriend").Visibility = desktopFriend == null ? Visibility.Collapsed : Visibility.Visible;
-            Part<TextBlock>("DesktopFriendName").Text = desktopFriend == null ? "" : desktopFriend.DisplayName + " on desktop";
+            var returnFriend = Part<Button>("ReturnFriend");
+            returnFriend.Visibility = desktopFriends.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            returnFriend.Content = desktopFriends.Count > 1 ? "Return a friend to World" : "Return friend to World";
+            Part<Button>("ReturnAllFriends").Visibility = desktopFriends.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            var summary = Part<TextBlock>("DesktopFriendName");
+            summary.Text = desktopFriends.Count == 0 ? "" : (desktopFriends.Count == 1
+                ? desktopFriends[0].DisplayName + " on desktop" : desktopFriends.Count + " Pokémon on desktop");
+            summary.ToolTip = desktopFriends.Count > 1 ? String.Join(", ", desktopFriends.Select(visitor => visitor.DisplayName)) : null;
         }
 
-        private void ChangeDesktopFriend(Visitor visitor)
+        private void BringDesktopFriend()
         {
+            if (!Part<Button>("BringFriend").IsEnabled) return;
             try
             {
-                if (visitor != null && !Part<Button>("BringFriend").IsEnabled) return;
-                state.SetDesktopFriend(visitor);
+                state.InviteDesktopFriend(selected);
             }
             catch (IOException) { Status("Couldn’t save your desktop friend."); }
             catch (UnauthorizedAccessException) { Status("Couldn’t save your desktop friend."); }
         }
 
-        private void SyncDesktopFriend()
+        private void ChooseFriendToReturn()
         {
-            var current = state.DesktopFriend;
-            if (current == desktopFriend) return;
-            var returned = desktopFriend;
-            desktopFriend = current;
-            if (current != null)
+            if (desktopFriends.Count == 0) return;
+            if (desktopFriends.Count == 1)
             {
-                var leaving = actors.FirstOrDefault(actor => actor.Visitor.Id == current.Id);
-                if (leaving != null)
+                ReturnDesktopFriend(desktopFriends[0]);
+                return;
+            }
+            var menu = new ContextMenu { PlacementTarget = Part<Button>("ReturnFriend"), Placement = PlacementMode.Bottom };
+            foreach (var visitor in desktopFriends)
+            {
+                var item = new MenuItem { Header = visitor.DisplayName };
+                item.Click += delegate { ReturnDesktopFriend(visitor); };
+                menu.Items.Add(item);
+            }
+            menu.IsOpen = true;
+        }
+
+        private void ReturnDesktopFriend(Visitor visitor)
+        {
+            try { state.ReturnDesktopFriend(visitor); }
+            catch (IOException) { Status("Couldn’t send the friend back to World."); }
+            catch (UnauthorizedAccessException) { Status("Couldn’t send the friend back to World."); }
+        }
+
+        private void SyncDesktopFriends()
+        {
+            var current = state.DesktopFriends;
+            if (current.SequenceEqual(desktopFriends)) return;
+            var joined = current.Except(desktopFriends).ToArray();
+            var returned = desktopFriends.Except(current).ToArray();
+            desktopFriends = current;
+
+            foreach (var leaving in actors.Where(actor => joined.Any(visitor => visitor.Id == actor.Visitor.Id)).ToArray())
+            {
+                Wake(leaving);
+                foreach (var flight in flights.Where(item => item.Target == leaving).ToArray())
                 {
-                    Wake(leaving);
-                    foreach (var flight in flights.Where(flight => flight.Target == leaving).ToArray())
-                    {
-                        map.Children.Remove(flight.Image);
-                        flights.Remove(flight);
-                    }
-                    foreach (var friendship in friendships.Where(item => item.Friend == leaving).ToArray())
-                    {
-                        map.Children.Remove(friendship.Effect);
-                        friendships.Remove(friendship);
-                    }
-                    map.Children.Remove(leaving.Button);
-                    actors.Remove(leaving);
-                    if (selected == leaving.Visitor) Select(WorldCatalog.Lead);
+                    map.Children.Remove(flight.Image);
+                    flights.Remove(flight);
                 }
+                foreach (var friendship in friendships.Where(item => item.Friend == leaving).ToArray())
+                {
+                    map.Children.Remove(friendship.Effect);
+                    friendships.Remove(friendship);
+                }
+                map.Children.Remove(leaving.Button);
+                actors.Remove(leaving);
+                if (selected == leaving.Visitor) Select(WorldCatalog.Lead);
             }
-            if (returned != null && IsFriend(returned) && returned.Clearing == clearing &&
-                (current == null || returned.Id != current.Id) && !actors.Any(actor => actor.Visitor.Id == returned.Id))
+            foreach (var visitor in returned)
             {
-                AddActor(returned);
+                if (IsFriend(visitor) && visitor.Clearing == clearing && actors.Count <= VisitorSlots &&
+                    !current.Any(entry => entry.Id == visitor.Id) && !actors.Any(actor => actor.Visitor.Id == visitor.Id))
+                    AddActor(visitor);
             }
-            Status(current != null ? current.DisplayName + " joined Shinx on your desktop." :
-                returned.DisplayName + " went back to " + WorldCatalog.Clearings[returned.Clearing] + ".");
+            if (joined.Length > 0) Status(joined[0].DisplayName + " joined Shinx on your desktop.");
+            else if (returned.Length > 1) Status("All desktop friends went back to World.");
+            else if (returned.Length == 1)
+                Status(returned[0].DisplayName + " went back to " + WorldCatalog.Clearings[returned[0].Clearing] + ".");
         }
 
         private void UpdateGiftButton()
@@ -665,7 +704,7 @@ namespace ShinxWidget
 
         private void Refresh()
         {
-            SyncDesktopFriend();
+            SyncDesktopFriends();
             rebuildingPouch = true;
             var items = WorldCatalog.Berries.Select(item => new PouchItem { Id = item.Id,
                 Label = item.Name, Quantity = "×" + state.Count(item.Id), Picture = WorldArtwork.Berry(item.Id) }).ToArray();
@@ -755,7 +794,7 @@ namespace ShinxWidget
 
         private StackPanel AdminDexForm(Visitor visitor, string caption)
         {
-            bool onDesktop = desktopFriend == visitor;
+            bool onDesktop = desktopFriends.Contains(visitor);
             var form = new StackPanel { Margin = new Thickness(2, 0, 2, 0) };
             form.Children.Add(DexPicture(visitor));
             var invite = new Button
@@ -768,7 +807,7 @@ namespace ShinxWidget
             invite.Click += delegate
             {
                 if (page != WorldPage.AdminDex) return;
-                try { state.SetDesktopFriend(visitor, inviteGuest: true); }
+                try { state.InviteDesktopFriend(visitor, inviteGuest: true); }
                 catch (IOException) { Status("Couldn’t save your desktop guest."); }
                 catch (UnauthorizedAccessException) { Status("Couldn’t save your desktop guest."); }
             };
@@ -778,11 +817,11 @@ namespace ShinxWidget
 
         private Button DexVisit(Visitor entry, string caption)
         {
-            bool onDesktop = desktopFriend == entry;
-            var button = new Button { Content = entry == desktopFriend ? caption + " · on PC" : caption,
+            bool onDesktop = desktopFriends.Contains(entry);
+            var button = new Button { Content = onDesktop ? caption + " · on PC" : caption,
                 Style = Style("GameButton"), Padding = new Thickness(3, 1, 3, 1), FontSize = 10,
                 Margin = new Thickness(0, 2, 0, 0), IsEnabled = !onDesktop,
-                ToolTip = onDesktop ? "Return " + desktopFriend.DisplayName + " to World to visit this entry." : "Visit " + entry.DisplayName };
+                ToolTip = onDesktop ? "Return " + entry.DisplayName + " to World to visit this entry." : "Visit " + entry.DisplayName };
             button.Click += delegate
             {
                 ShowPage(WorldPage.Explore);

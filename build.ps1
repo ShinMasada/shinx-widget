@@ -19,6 +19,7 @@ $response = "$temporary.rsp"
 $manifest = Join-Path $PSScriptRoot 'src\app.manifest'
 $settings = Join-Path $PSScriptRoot 'src\Settings.xaml'
 $world = Join-Path $PSScriptRoot 'src\World.xaml'
+$icon = Join-Path $PSScriptRoot 'assets\Shinx.ico'
 $dlls = @(
     'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Xaml.dll',
     'System.Web.Extensions.dll', 'System.Xml.Linq.dll', 'WPF\WindowsBase.dll',
@@ -28,11 +29,11 @@ $references = $dlls | ForEach-Object { '/reference:' + (Join-Path $framework $_)
 $sources = Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter '*.cs' |
     Select-Object -ExpandProperty FullName
 $options = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/warnaserror+', '/codepage:65001',
-    "/out:$temporary", "/win32manifest:$manifest", "/resource:$settings,ShinxWidget.Settings.xaml",
+    "/out:$temporary", "/win32manifest:$manifest", "/win32icon:$icon", "/resource:$settings,ShinxWidget.Settings.xaml",
     "/resource:$world,ShinxWidget.World.xaml")
 $assets = @('AnimData.xml', 'Idle-Anim.png', 'Walk-Anim.png', 'Attack-Anim.png',
     'Sit-Anim.png', 'Sleep-Anim.png', 'Eat-Anim.png', 'Pose-Anim.png', 'Awake-Art.png', 'Rest-Art.png', 'Sleep-Art.png', 'Settings-Portrait.png',
-    'shinx.wav') | ForEach-Object {
+    'Shinx.ico', 'shinx.wav') | ForEach-Object {
         '/resource:' + (Join-Path $PSScriptRoot "assets\$_") + ",ShinxWidget.Assets.$_"
     }
 $worldAssets = Join-Path $PSScriptRoot 'assets\world'

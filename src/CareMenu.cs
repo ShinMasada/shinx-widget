@@ -44,6 +44,14 @@ namespace ShinxWidget
             reopenAt = now + 0.55;
         }
 
+        internal void HideImmediately()
+        {
+            lastHover = -10;
+            openness = 0;
+            Visibility = Visibility.Hidden;
+            IsHitTestVisible = false;
+        }
+
         internal void Update(Point pointer, Rect sprite, bool enabled, double now)
         {
             enabled = enabled && now >= reopenAt;

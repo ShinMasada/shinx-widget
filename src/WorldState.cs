@@ -150,11 +150,12 @@ namespace ShinxWidget
         }
 
         internal static List<Visitor> Encounter(int clearing, int capacity, Random random, Predicate<Visitor> isFriend,
-            Visitor invited, int shinyDenominator, Visitor away)
+            Visitor invited, int shinyDenominator, IReadOnlyList<Visitor> away)
         {
             var arrived = new List<Visitor>();
-            var locals = Visitors.Where(entry => entry.Clearing == clearing && (away == null || entry.Id != away.Id)).ToList();
-            if (invited != null && invited != away && invited.Clearing == clearing && capacity > 0)
+            var awaySpecies = new HashSet<string>(away.Select(visitor => visitor.Id));
+            var locals = Visitors.Where(entry => entry.Clearing == clearing && !awaySpecies.Contains(entry.Id)).ToList();
+            if (invited != null && !away.Contains(invited) && invited.Clearing == clearing && capacity > 0)
             {
                 arrived.Add(invited);
                 locals.RemoveAll(entry => entry.Id == invited.Id);
@@ -208,12 +209,20 @@ namespace ShinxWidget
         }
     }
 
+    internal sealed class DesktopInvitation
+    {
+        public string Key { get; set; }
+        public bool Guest { get; set; }
+    }
+
     internal sealed class WorldSave
     {
         public Dictionary<string, int> Pouch { get; set; }
         public Dictionary<string, int> Friendship { get; set; }
         public Dictionary<string, long> ForageReadyAt { get; set; }
         public bool ShowPokemonNames { get; set; }
+        public List<DesktopInvitation> DesktopInvitations { get; set; }
+        // Read the original single-companion fields when opening an older save.
         public string DesktopFriend { get; set; }
         public bool DesktopGuest { get; set; }
 
@@ -222,6 +231,7 @@ namespace ShinxWidget
             Pouch = WorldCatalog.Berries.ToDictionary(berry => berry.Id, berry => berry.Id == "oran" ? 6 : 3);
             Friendship = new Dictionary<string, int>();
             ForageReadyAt = new Dictionary<string, long>();
+            DesktopInvitations = new List<DesktopInvitation>();
             ShowPokemonNames = true;
         }
 
@@ -233,8 +243,7 @@ namespace ShinxWidget
                 Friendship = new Dictionary<string, int>(Friendship),
                 ForageReadyAt = new Dictionary<string, long>(ForageReadyAt),
                 ShowPokemonNames = ShowPokemonNames,
-                DesktopFriend = DesktopFriend,
-                DesktopGuest = DesktopGuest
+                DesktopInvitations = new List<DesktopInvitation>(DesktopInvitations)
             };
         }
     }
@@ -246,6 +255,7 @@ namespace ShinxWidget
         private readonly string path;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer();
         private WorldSave data;
+        private IReadOnlyList<Visitor> desktopFriends;
         internal event Action Changed;
 
         internal WorldState() : this(Path.Combine(FocusSettings.Folder, "world.json")) { }
@@ -265,6 +275,17 @@ namespace ShinxWidget
             if (data.Pouch == null) data.Pouch = new Dictionary<string, int>();
             if (data.Friendship == null) data.Friendship = new Dictionary<string, int>();
             if (data.ForageReadyAt == null) data.ForageReadyAt = new Dictionary<string, long>();
+            if (data.DesktopInvitations == null) data.DesktopInvitations = new List<DesktopInvitation>();
+            if (data.DesktopInvitations.Count == 0 && data.DesktopFriend != null)
+                data.DesktopInvitations.Add(new DesktopInvitation { Key = data.DesktopFriend, Guest = data.DesktopGuest });
+            var seen = new HashSet<string>();
+            data.DesktopInvitations = data.DesktopInvitations.Where(invite =>
+            {
+                if (invite == null) return false;
+                var visitor = WorldCatalog.Find(invite.Key);
+                return visitor != null && (invite.Guest || Bond(visitor) == FriendAt) && seen.Add(invite.Key);
+            }).ToList();
+            UpdateDesktopFriends();
         }
 
         internal int Count(string berry)
@@ -284,25 +305,40 @@ namespace ShinxWidget
             get { return WorldCatalog.Visitors.Count(visitor => Bond(visitor) == FriendAt || Bond(visitor.ShinyForm) == FriendAt); }
         }
 
-        internal Visitor DesktopFriend
-        {
-            get
-            {
-                var visitor = WorldCatalog.Find(data.DesktopFriend);
-                return visitor != null && (data.DesktopGuest || Bond(visitor) == FriendAt) ? visitor : null;
-            }
-        }
+        internal IReadOnlyList<Visitor> DesktopFriends { get { return desktopFriends; } }
 
-        internal bool SetDesktopFriend(Visitor visitor, bool inviteGuest = false)
+        internal bool InviteDesktopFriend(Visitor visitor, bool inviteGuest = false)
         {
-            bool guest = visitor != null && Bond(visitor) != FriendAt;
-            if (visitor != null && (visitor != WorldCatalog.Find(visitor.Key) || (guest && !inviteGuest))) return false;
-            if (visitor == DesktopFriend) return true;
+            if (visitor == null || visitor != WorldCatalog.Find(visitor.Key)) return false;
+            bool guest = Bond(visitor) != FriendAt;
+            if (guest && !inviteGuest) return false;
+            if (desktopFriends.Contains(visitor)) return true;
             var updated = data.Copy();
-            updated.DesktopFriend = visitor == null ? null : visitor.Key;
-            updated.DesktopGuest = guest;
+            updated.DesktopInvitations.Add(new DesktopInvitation { Key = visitor.Key, Guest = guest });
             Commit(updated);
             return true;
+        }
+
+        internal bool ReturnDesktopFriend(Visitor visitor)
+        {
+            if (!desktopFriends.Contains(visitor)) return false;
+            var updated = data.Copy();
+            updated.DesktopInvitations.RemoveAll(invite => invite.Key == visitor.Key);
+            Commit(updated);
+            return true;
+        }
+
+        internal void ReturnAllDesktopFriends()
+        {
+            if (desktopFriends.Count == 0) return;
+            var updated = data.Copy();
+            updated.DesktopInvitations.Clear();
+            Commit(updated);
+        }
+
+        private void UpdateDesktopFriends()
+        {
+            desktopFriends = Array.AsReadOnly(data.DesktopInvitations.Select(invite => WorldCatalog.Find(invite.Key)).ToArray());
         }
 
         internal bool ShowPokemonNames { get { return data.ShowPokemonNames; } }
@@ -375,6 +411,7 @@ namespace ShinxWidget
             if (File.Exists(path)) File.Replace(temporary, path, null);
             else File.Move(temporary, path);
             data = updated;
+            UpdateDesktopFriends();
             if (Changed != null) Changed();
         }
     }

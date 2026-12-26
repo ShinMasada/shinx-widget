@@ -75,6 +75,7 @@ namespace ShinxWidget
 
     internal sealed class SpriteClip
     {
+        private static BitmapFrame windowIcon;
         private readonly SpriteFrame[,] frames;
         private readonly double[] durations;
         internal readonly double Duration;
@@ -123,6 +124,19 @@ namespace ShinxWidget
             return image;
         }
 
+        internal static BitmapFrame WindowIcon
+        {
+            get
+            {
+                if (windowIcon == null)
+                {
+                    using (var file = OpenAsset("Shinx.ico"))
+                        windowIcon = BitmapFrame.Create(file, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                }
+                return windowIcon;
+            }
+        }
+
         internal static BitmapSource LoadArtwork(string name, Int32Rect visibleArea)
         {
             var picture = new CroppedBitmap(LoadImage(name + "-Art.png"), visibleArea);
@@ -163,6 +177,7 @@ namespace ShinxWidget
         private double berrySince = -10;
         private BitmapSource snack;
         private PetPose pose;
+        private PetMode mode;
         private Point? tapPoint;
         private bool tabTarget;
         private ActivityOverlay activityOverlay;
@@ -174,13 +189,23 @@ namespace ShinxWidget
         internal event Action SettingsRequested;
         internal event Action StayInPlaceRequested;
         internal event Action FollowMouseRequested;
+        internal event Action StrollRequested;
         internal event Action<CareAction> CareRequested;
         internal event Action WorldRequested;
         internal bool Busy { get { return pressed || (ContextMenu != null && ContextMenu.IsOpen); } }
         internal double TapImpact { get { return tap.Impact; } }
         internal PetPose Pose { get { return pose; } }
         internal bool PixelArt { get; set; }
-        internal bool StayInPlace { get; set; }
+        internal PetMode Mode
+        {
+            get { return mode; }
+            set
+            {
+                if (mode == value) return;
+                mode = value;
+                if (mode == PetMode.FollowMouse) careMenu.HideImmediately();
+            }
+        }
         internal bool CareMenuOpen { get { return careMenu.IsOpen; } }
         internal bool CanBounce
         {
@@ -291,6 +316,27 @@ namespace ShinxWidget
             direction = (sector + 8) % 8;
         }
 
+        internal bool RunToward(Point target, double elapsed, double stopDistance)
+        {
+            Point current = Center;
+            double scale = Scale;
+            Vector travel = target - current;
+            double distance = travel.Length;
+            double remaining = distance - stopDistance * scale;
+            if (remaining <= 2 * scale)
+            {
+                SetPose(PetPose.Idle);
+                return true;
+            }
+            if (elapsed <= 0) return false;
+            double speed = Math.Max(85 * scale, Math.Min(360 * scale, remaining * 6));
+            double step = Math.Min(remaining, elapsed * speed);
+            Face(travel);
+            SetPose(PetPose.Run);
+            MoveCenter(current + travel * (step / distance));
+            return false;
+        }
+
         internal void SetPose(PetPose next)
         {
             if (pose == next) return;
@@ -376,19 +422,21 @@ namespace ShinxWidget
             }
             Point? local = tapPoint.HasValue ? (Point?)drawing.PointFromScreen(tapPoint.Value) : null;
             var bubbles = pose == PetPose.Tap || tapPoint.HasValue ? Array.Empty<ActivityBubble>() : activity;
-            Point cursor = WindowsApi.Cursor();
             Point center = Center;
             var work = WindowsApi.WorkArea(center);
             double scale = Scale;
-            var bounds = new Rect((drawing.ActualWidth - frame.Width) / 2, (drawing.ActualHeight - frame.Height) / 2 + frame.OffsetY,
-                frame.Width, frame.Height);
-            bounds.Inflate(6, 5);
-            careMenu.Update(drawing.PointFromScreen(cursor), bounds,
-                !Busy && !tapPoint.HasValue && center.Y + 100 * scale <= work.Bottom, now);
+            if (mode != PetMode.FollowMouse)
+            {
+                var bounds = new Rect((drawing.ActualWidth - frame.Width) / 2, (drawing.ActualHeight - frame.Height) / 2 + frame.OffsetY,
+                    frame.Width, frame.Height);
+                bounds.Inflate(6, 5);
+                careMenu.Update(drawing.PointFromScreen(WindowsApi.Cursor()), bounds,
+                    !Busy && !tapPoint.HasValue && center.Y + 100 * scale <= work.Bottom, now);
+            }
             if (activityOverlay == null && bubbles.Length > 0) activityOverlay = new ActivityOverlay(this);
             if (activityOverlay != null) activityOverlay.Update(bubbles, showActivityProgress, center, work, scale, careMenu.IsOpen);
             drawing.Update(frame, PixelArt, now - petSince, now - rippleSince,
-                now - celebrationSince, local, tabTarget, breath, StayInPlace,
+                now - celebrationSince, local, tabTarget, breath, mode == PetMode.Rest,
                 snack, now - berrySince, pose == PetPose.Play ? now - poseSince : -1);
         }
 
@@ -397,6 +445,7 @@ namespace ShinxWidget
             Action changeMode = null;
             if ((modifiers & ModifierKeys.Shift) != 0) changeMode = StayInPlaceRequested;
             else if (modifiers == ModifierKeys.Control) changeMode = FollowMouseRequested;
+            else if (modifiers == ModifierKeys.Alt) changeMode = StrollRequested;
             if (changeMode == null) return false;
             if (clickCount == 1) changeMode();
             return true;
@@ -411,7 +460,7 @@ namespace ShinxWidget
             }
             var interaction = Interaction;
             if (interaction != null) interaction();
-            if (e.ClickCount == 2 && SettingsRequested != null)
+            if (e.ClickCount == 3 && Keyboard.Modifiers == ModifierKeys.None && SettingsRequested != null)
             {
                 SettingsRequested();
                 e.Handled = true;
@@ -443,12 +492,15 @@ namespace ShinxWidget
             if (!pressed) return;
             pressed = false;
             drawing.ReleaseMouseCapture();
-            if (!dragged)
+            if (dragged)
+            {
+                if (Repositioned != null) Repositioned();
+            }
+            else if (mode != PetMode.FollowMouse)
             {
                 petSince = clock.Elapsed.TotalSeconds;
                 careMenu.Open(petSince);
             }
-            else if (Repositioned != null) Repositioned();
             e.Handled = true;
         }
 

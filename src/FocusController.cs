@@ -45,8 +45,9 @@ namespace ShinxWidget
         private readonly CodexUsage usage = new CodexUsage();
         private PetCare care = PetCare.Load();
         private readonly WorldState world;
-        private DesktopCompanion companion;
+        private readonly Dictionary<Visitor, DesktopCompanion> companions = new Dictionary<Visitor, DesktopCompanion>();
         private readonly ChaseGame chase;
+        private readonly FetchBall fetch;
         private readonly Queue<Leg> route = new Queue<Leg>();
         private readonly Random random = new Random();
         private IntPtr demoHandle;
@@ -98,6 +99,7 @@ namespace ShinxWidget
             {
                 if (stage == Stage.Approaching) return "Walking to a distraction";
                 if (stage == Stage.Returning) return "Walking back";
+                if (fetch.InProgress) return "Playing fetch";
                 if (clock.Elapsed.TotalSeconds < celebrateUntil) return "Celebrating";
                 switch (pet.Pose)
                 {
@@ -121,13 +123,14 @@ namespace ShinxWidget
             this.world = world;
             Settings = settings;
             chase = new ChaseGame(UseChaseTool);
+            fetch = new FetchBall(pet);
             pet.PixelArt = settings.ClassicArt;
-            pet.StayInPlace = settings.Mode == PetMode.Rest;
+            pet.Mode = settings.Mode;
             pet.Interaction += PetInteraction;
             pet.Repositioned += PetRepositioned;
             pet.CareRequested += CareForPet;
-            world.Changed += SyncCompanion;
-            SyncCompanion();
+            world.Changed += SyncCompanions;
+            SyncCompanions();
             timer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(24) };
             timer.Tick += Tick;
             timer.Start();
@@ -137,7 +140,8 @@ namespace ShinxWidget
         {
             Settings = settings;
             pet.PixelArt = settings.ClassicArt;
-            pet.StayInPlace = settings.Mode == PetMode.Rest;
+            pet.Mode = settings.Mode;
+            if (settings.Mode != PetMode.FollowMouse) fetch.Cancel();
             RestartTracking();
         }
 
@@ -148,7 +152,8 @@ namespace ShinxWidget
                 Settings.RoamDiagonally != settings.RoamDiagonally || RoamArea.Center(Settings) != RoamArea.Center(settings);
             Settings = settings;
             pet.PixelArt = settings.ClassicArt;
-            pet.StayInPlace = settings.Mode == PetMode.Rest;
+            pet.Mode = settings.Mode;
+            if (settings.Mode != PetMode.FollowMouse) fetch.Cancel();
             if (!Settings.Celebrate || Settings.Mode == PetMode.Sleep)
             {
                 celebrateUntil = 0;
@@ -232,6 +237,7 @@ namespace ShinxWidget
 
         internal void Interrupt()
         {
+            fetch.Cancel();
             handled = true;
             job = null;
             stage = Stage.Resting;
@@ -252,7 +258,7 @@ namespace ShinxWidget
         private void PetInteraction()
         {
             Interrupt();
-            wakeUntil = clock.Elapsed.TotalSeconds + 4;
+            wakeUntil = Settings.Mode == PetMode.FollowMouse ? 0 : clock.Elapsed.TotalSeconds + 4;
         }
 
         internal void CareForPet(CareAction action)
@@ -279,29 +285,37 @@ namespace ShinxWidget
                     playUntil = now + PlaySeconds;
                     pet.Face(new Vector(0, 1));
                     pet.SetPose(PetPose.Play);
-                    if (world.DesktopFriend != null) careFeedback = "Shinx is playing with " + world.DesktopFriend.DisplayName + "!";
+                    if (world.DesktopFriends.Count == 1)
+                        careFeedback = "Shinx is playing with " + world.DesktopFriends[0].DisplayName + "!";
+                    else if (world.DesktopFriends.Count > 1)
+                        careFeedback = "Shinx is playing with its desktop friends!";
                 }
                 if (action == CareAction.Nap) pet.SetPose(PetPose.Sleep);
             }
             SaveCare();
         }
 
-        private void SyncCompanion()
+        private void SyncCompanions()
         {
-            var visitor = world.DesktopFriend;
-            if (companion != null && companion.Visitor == visitor) return;
-            if (companion != null && !companion.Ended) companion.Close();
-            companion = visitor == null ? null :
-                new DesktopCompanion(visitor, () => CareForPet(CareAction.Play), ReturnCompanion);
+            var invited = world.DesktopFriends;
+            foreach (var visitor in companions.Keys.Except(invited).ToArray())
+            {
+                var leaving = companions[visitor];
+                if (!leaving.Ended) leaving.Close();
+                companions.Remove(visitor);
+            }
+            foreach (var visitor in invited)
+            {
+                if (companions.ContainsKey(visitor)) continue;
+                companions.Add(visitor, new DesktopCompanion(visitor, () => CareForPet(CareAction.Play), () => ReturnCompanion(visitor)));
+            }
         }
 
-        private void ReturnCompanion()
+        private void ReturnCompanion(Visitor visitor)
         {
             try
             {
-                var visitor = world.DesktopFriend;
-                if (visitor == null) return;
-                if (world.SetDesktopFriend(null)) careFeedback = visitor.DisplayName + " went back to World.";
+                if (world.ReturnDesktopFriend(visitor)) careFeedback = visitor.DisplayName + " went back to World.";
             }
             catch (IOException) { careFeedback = "Couldn’t send the friend back to World."; }
             catch (UnauthorizedAccessException) { careFeedback = "Couldn’t send the friend back to World."; }
@@ -424,7 +438,7 @@ namespace ShinxWidget
                         Return(now);
                     }
                 }
-                if ((stage == Stage.Resting || stage == Stage.Wandering) && candidate != null && !handled &&
+                if ((stage == Stage.Resting || stage == Stage.Wandering) && candidate != null && !handled && !fetch.InProgress &&
                     now - candidateSince >= (candidate.Demo ? 1.0 : Settings.DelaySeconds))
                 {
                     handled = true;
@@ -532,11 +546,12 @@ namespace ShinxWidget
             {
                 Return(now);
             }
+            if (Settings.Mode != PetMode.FollowMouse || stage != Stage.Resting || pet.Busy || Previewing ||
+                care.IsNapping || now < playUntil || now < careUntil || now < celebrateUntil || now < wakeUntil)
+                fetch.Cancel();
             if (stage == Stage.Resting && !pet.Busy) UpdateRest(now, elapsed);
             pet.UpdateDrawing();
-            if (companion != null && pet.IsVisible)
-                companion.Update(pet.Center, pet.Scale, now, pet.Pose == PetPose.Play ? now - (playUntil - PlaySeconds) : -1,
-                    pet.Pose == PetPose.Sleep, stage != Stage.Resting && stage != Stage.Wandering);
+            if (companions.Count > 0 && pet.IsVisible) UpdateCompanions(now);
             string pose = PetState;
             string stats = CareSummary;
             FocusDetail = Active ? TargetStatus(now) : "Start focus to watch the app or tab you’re using.";
@@ -565,6 +580,21 @@ namespace ShinxWidget
                 reportedBrowser = browserDetail;
                 if (StatusChanged != null) StatusChanged();
             }
+        }
+
+        private void UpdateCompanions(double now)
+        {
+            var invited = world.DesktopFriends;
+            Point shinx = pet.Center;
+            var work = WindowsApi.WorkArea(shinx);
+            double scale = pet.Scale;
+            double playAge = pet.Pose == PetPose.Play ? now - (playUntil - PlaySeconds) : -1;
+            bool sleeping = pet.Pose == PetPose.Sleep;
+            bool hidden = stage != Stage.Resting && stage != Stage.Wandering;
+            bool locked = Settings.Mode == PetMode.Rest;
+            for (int i = 0; i < invited.Count; i++)
+                companions[invited[i]].Update(shinx, work, scale, now, playAge, sleeping, hidden, locked,
+                    i, companions.Values, random);
         }
 
         private string TargetStatus(double now)
@@ -638,7 +668,7 @@ namespace ShinxWidget
         private void Celebrate(double now)
         {
             if (!Settings.Celebrate || Settings.Mode == PetMode.Sleep || stage != Stage.Resting || pet.Busy ||
-                now < playUntil || now < careUntil || care.IsNapping)
+                now < playUntil || now < careUntil || care.IsNapping || fetch.InProgress)
                 return;
             StartHop(now);
         }
@@ -694,7 +724,9 @@ namespace ShinxWidget
             }
             if (Settings.Mode == PetMode.FollowMouse)
             {
-                FollowMouse(elapsed);
+                Point cursor = WindowsApi.Cursor();
+                if (!fetch.Update(cursor, now, elapsed))
+                    pet.RunToward(KeepOnScreen(cursor, WindowsApi.WorkArea(cursor), pet.Scale), elapsed, 84);
                 return;
             }
             if (now >= ambientHop)
@@ -713,32 +745,6 @@ namespace ShinxWidget
                 return;
             }
             pet.SetPose(PetPose.Idle);
-        }
-
-        private void FollowMouse(double elapsed)
-        {
-            Point current = pet.Center;
-            Point cursor = WindowsApi.Cursor();
-            Point next = MouseFollowStep(current, cursor, WindowsApi.WorkArea(cursor), pet.Scale, elapsed);
-            if (next == current)
-            {
-                pet.SetPose(PetPose.Idle);
-                return;
-            }
-            pet.Face(next - current);
-            pet.SetPose(PetPose.Run);
-            pet.MoveCenter(next);
-        }
-
-        private static Point MouseFollowStep(Point current, Point cursor, WindowsApi.Rectangle work, double scale, double elapsed)
-        {
-            Vector travel = KeepOnScreen(cursor, work, scale) - current;
-            double distance = travel.Length;
-            double remaining = distance - 84 * scale;
-            if (remaining <= 2 * scale || elapsed <= 0) return current;
-            double speed = Math.Max(85 * scale, Math.Min(360 * scale, remaining * 6));
-            double step = Math.Min(remaining, elapsed * speed);
-            return current + travel * (step / distance);
         }
 
         private void StartStroll(double now, bool manual)
@@ -876,9 +882,7 @@ namespace ShinxWidget
 
         private static Point KeepOnScreen(Point point, WindowsApi.Rectangle bounds, double scale)
         {
-            double margin = 34 * scale;
-            return new Point(Math.Max(bounds.Left + margin, Math.Min(bounds.Right - margin, point.X)),
-                Math.Max(bounds.Top + margin, Math.Min(bounds.Bottom - margin, point.Y)));
+            return WindowsApi.ClampToWorkArea(point, bounds, 34 * scale);
         }
 
         public void Dispose()
@@ -887,9 +891,11 @@ namespace ShinxWidget
             pet.Interaction -= PetInteraction;
             pet.Repositioned -= PetRepositioned;
             pet.CareRequested -= CareForPet;
-            world.Changed -= SyncCompanion;
-            if (companion != null && !companion.Ended) companion.Close();
+            world.Changed -= SyncCompanions;
+            foreach (var companion in companions.Values)
+                if (!companion.Ended) companion.Close();
             chase.Dispose();
+            fetch.Dispose();
         }
     }
 }

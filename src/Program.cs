@@ -44,25 +44,14 @@ namespace ShinxWidget
             }
 
             bool firstInstance;
-            using (var settingsSignal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\" + BrowserBridge.PipeName + ".Settings"))
             using (var instance = new Mutex(true, @"Local\" + BrowserBridge.PipeName, out firstInstance))
             {
-                if (!firstInstance)
-                {
-                    settingsSignal.Set();
-                    return;
-                }
+                if (!firstInstance) return;
                 try
                 {
                     var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                     using (var widget = new Widget())
-                    {
-                        var registration = ThreadPool.RegisterWaitForSingleObject(settingsSignal,
-                            delegate { app.Dispatcher.BeginInvoke((Action)widget.ShowSettings); },
-                            null, Timeout.Infinite, false);
-                        try { app.Run(); }
-                        finally { registration.Unregister(null); }
-                    }
+                        app.Run();
                 }
                 catch (Exception error)
                 {
@@ -82,8 +71,10 @@ namespace ShinxWidget
         private readonly Forms.NotifyIcon tray;
         private readonly Forms.ToolStripMenuItem trayFocus;
         private readonly Forms.ToolStripMenuItem trayStay;
+        private readonly Forms.ToolStripMenuItem trayStroll;
         private readonly MenuItem petFocus;
         private readonly MenuItem petStay;
+        private readonly MenuItem petStroll;
         private readonly Drawing.Icon icon;
         private Window settingsWindow, demo;
         private WorldWindow meadow;
@@ -101,17 +92,18 @@ namespace ShinxWidget
             pet.SettingsRequested += ShowSettings;
             pet.StayInPlaceRequested += ToggleStayInPlace;
             pet.FollowMouseRequested += delegate { SetPetMode(PetMode.FollowMouse); };
+            pet.StrollRequested += delegate { SetPetMode(PetMode.Automatic); };
             pet.WorldRequested += ShowWorld;
             focus.StatusChanged += UpdateStatusLabels;
 
             icon = CreateIcon();
             tray = new Forms.NotifyIcon { Icon = icon, Visible = true, Text = "Shinx Widget" };
-            tray.DoubleClick += delegate { ShowSettings(); };
             var menu = new Forms.ContextMenuStrip();
-            menu.Items.Add("Settings", null, delegate { ShowSettings(); });
             menu.Items.Add("World", null, delegate { ShowWorld(); });
             trayFocus = (Forms.ToolStripMenuItem)menu.Items.Add("Start focus", null, delegate { ToggleFocus(); });
             trayStay = (Forms.ToolStripMenuItem)menu.Items.Add("Stay in place", null, delegate { ToggleStayInPlace(); });
+            trayStroll = (Forms.ToolStripMenuItem)menu.Items.Add("Take short strolls automatically", null,
+                delegate { SetPetMode(PetMode.Automatic); });
             menu.Items.Add("Try a test window", null, delegate { OpenDemo(); });
             menu.Items.Add("Practice chase", null, delegate { OpenDemo(true); });
             menu.Items.Add("Bring Shinx back", null, delegate { BringBack(); });
@@ -120,12 +112,14 @@ namespace ShinxWidget
             tray.ContextMenuStrip = menu;
 
             var petMenu = new ContextMenu();
-            petMenu.Items.Add(MenuAction("Settings", ShowSettings));
             petMenu.Items.Add(MenuAction("World", ShowWorld));
             petFocus = MenuAction("Start focus", ToggleFocus);
             petMenu.Items.Add(petFocus);
             petStay = MenuAction("Stay in place", ToggleStayInPlace);
             petMenu.Items.Add(petStay);
+            petStroll = MenuAction("Take short strolls automatically", () => SetPetMode(PetMode.Automatic));
+            petStroll.InputGestureText = "Alt+Click";
+            petMenu.Items.Add(petStroll);
             petMenu.Items.Add(MenuAction("Try a test window", OpenDemo));
             petMenu.Items.Add(MenuAction("Practice chase", () => OpenDemo(true)));
             petMenu.Items.Add(new Separator());
@@ -137,7 +131,6 @@ namespace ShinxWidget
             pet.Show();
             pet.Settle();
             focus.KeepInSelectedArea();
-            ShowSettings();
         }
 
         private static MenuItem MenuAction(string title, Action action)
@@ -149,15 +142,9 @@ namespace ShinxWidget
 
         private static Drawing.Icon CreateIcon()
         {
-            using (var asset = SpriteClip.OpenAsset("Idle-Anim.png"))
-            using (var sheet = new Drawing.Bitmap(asset))
-            using (var tile = sheet.Clone(new Drawing.Rectangle(5, 5, 30, 37), Drawing.Imaging.PixelFormat.Format32bppArgb))
-            using (var bitmap = new Drawing.Bitmap(tile, new Drawing.Size(24, 29)))
-            {
-                var handle = bitmap.GetHicon();
-                try { return (Drawing.Icon)Drawing.Icon.FromHandle(handle).Clone(); }
-                finally { WindowsApi.DestroyIcon(handle); }
-            }
+            using (var asset = SpriteClip.OpenAsset("Shinx.ico"))
+            using (var trayIcon = new Drawing.Icon(asset, 24, 24))
+                return (Drawing.Icon)trayIcon.Clone();
         }
 
         private void ToggleFocus()
@@ -186,17 +173,14 @@ namespace ShinxWidget
 
         private void ToggleStayInPlace()
         {
-            var unlockedMode = focus.Settings.ResumeMouseFollowing ? PetMode.FollowMouse : PetMode.Automatic;
-            SetPetMode(focus.Settings.Mode == PetMode.Rest ? unlockedMode : PetMode.Rest);
+            SetPetMode(focus.Settings.Mode == PetMode.Rest ? PetMode.Automatic : PetMode.Rest);
         }
 
         private void SetPetMode(PetMode mode)
         {
-            var previousMode = focus.Settings.Mode;
-            if (previousMode == mode) return;
+            if (focus.Settings.Mode == mode) return;
             var settings = focus.Settings.Copy();
             settings.Behavior = mode.ToString();
-            settings.ResumeMouseFollowing = mode == PetMode.Rest && previousMode == PetMode.FollowMouse;
             var feedback = settingsWindow == null ? null : Setting<TextBlock>("PetFeedback");
             SaveSettings(settings, feedback, focus.UpdatePetSettings);
             UpdateStayInPlace();
@@ -205,8 +189,9 @@ namespace ShinxWidget
         private void UpdateStayInPlace()
         {
             bool locked = focus.Settings.Mode == PetMode.Rest;
-            trayStay.Text = locked ? (focus.Settings.ResumeMouseFollowing ? "Resume following mouse" : "Let Shinx roam") : "Stay in place";
+            trayStay.Text = locked ? "Let Shinx roam" : "Stay in place";
             petStay.Header = trayStay.Text;
+            trayStroll.Enabled = petStroll.IsEnabled = focus.Settings.Mode != PetMode.Automatic;
             if (settingsWindow != null) Setting<RadioButton>(focus.Settings.Mode.ToString()).IsChecked = true;
         }
 
@@ -253,7 +238,7 @@ namespace ShinxWidget
             return tabs + (focus.ChatGptSeen ? " Waiting for the next reply." : " No reply detected yet.");
         }
 
-        internal void ShowSettings()
+        private void ShowSettings()
         {
             if (settingsWindow != null)
             {
@@ -264,6 +249,7 @@ namespace ShinxWidget
 
             using (var source = Assembly.GetExecutingAssembly().GetManifestResourceStream("ShinxWidget.Settings.xaml"))
                 settingsWindow = (Window)XamlReader.Load(source);
+            settingsWindow.Icon = SpriteClip.WindowIcon;
             Setting<Image>("Portrait").Source = SpriteClip.LoadImage("Settings-Portrait.png");
             settingsFocus = Setting<Button>("FocusToggle");
             settingsState = Setting<TextBlock>("FocusState");
