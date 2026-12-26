@@ -1,6 +1,19 @@
 # Shinx Widget
 
-Shinx lives above your Windows apps. Click it to pet it, drag it to a new spot, or right-click it for focus controls. During a focus session, Shinx walks over to a matching app or browser tab, cries, taps the close target, and walks back.
+Shinx Widget is a Pokémon desktop pet for Windows. Shinx strolls over your open apps, takes naps, and plays fetch. Open **World** to pick berries, befriend Pokémon, and invite them onto your desktop.
+
+Connect Codex or ChatGPT.com to see live activity above Shinx while you work. Turn on **Focus** to have Shinx close the distracting apps and sites you choose, or try to save them in the [chase mini-game](#play-the-chase).
+
+[Run on Windows](#run-on-windows) · [Desktop controls](#open-settings) · [AI activity setup](#show-codex-activity-in-vs-code)
+
+![Shinx and Pokémon visitors in Cloverbank, with berry bushes, a campsite, and the berry pouch](docs/screenshots/shinx-world.png)
+
+*Cloverbank, one of four places to explore in Shinx’s World.*
+
+| [Care for Shinx](#care-for-shinx) | [See live AI activity](#show-codex-activity-in-vs-code) |
+| :---: | :---: |
+| <img src="docs/screenshots/feeding-shinx.png" alt="Shinx eating a berry above the Feed, Play, Nap, and World buttons" width="320"> | <img src="docs/screenshots/codex-activity.png" alt="Shinx beneath a Codex activity bubble showing a running command, elapsed time, and weekly usage remaining" width="320"> |
+| Hover over Shinx to feed it, play, or put it down for a nap. | See what each connected chat is doing and how long it has been running. |
 
 ## Run on Windows
 
@@ -22,8 +35,13 @@ Triple-click Shinx to open Settings.
 - In **Shinx behavior**, choose automatic strolls, rest in place, or sleep in place between focus actions. **Shift-click** Shinx to lock it in place. **Shift-click** again to resume automatic strolls. The padlock marks Rest in place, and you can still drag Shinx to a new spot. **Walk now** starts a short stroll. Shinx starts in your drawn roaming area or near the top-right of the monitor with your pointer. **Bring Shinx back** uses the same placement. Uncheck **Use classic pixel art** for high-resolution stationary poses and softened walking frames.
 - Choose **Follow my mouse** or hold **Ctrl** and click Shinx to have it run after the pointer and stop a short distance away. The care buttons are hidden while following.
 - **Alt-click** Shinx to switch directly to automatic strolls. You can also right-click Shinx or the tray icon and choose **Take short strolls automatically**.
-- While following, hold **Ctrl** to take out a ball. Hold the left mouse button to keep Shinx and the ball in place, move the pointer to aim, and release to throw. The pointer snaps back to where you started aiming. Shinx fetches the ball and drops it beside your pointer.
 - Under **Desktop roaming area**, choose **Draw area on screen** to drag out a fixed rectangle, or use **Follow Shinx’s spot** to center roaming around where you place Shinx. Set the width and height and choose **Save roaming**. Turn on **Roam anywhere inside the rectangle** for a mix of short horizontal and angled strolls. Leave it off for short horizontal strolls. Focus chases still reach their targets.
+
+### Play fetch
+
+While following, hold **Ctrl** to take out a ball. Hold the left mouse button to keep Shinx and the ball in place, move the pointer to aim, and release to throw. The pointer snaps back to where you started aiming. Shinx fetches the ball and drops it beside your pointer.
+
+![Shinx running toward an orange ball during a game of fetch](docs/screenshots/playing-fetch.png)
 
 ## Care for Shinx
 
@@ -38,6 +56,8 @@ Open **World** from the care menu, the tray, or **Shinx behavior**. Explore Clov
 A favorite berry gives two friendship points. Other berries give one. At four points the Pokémon becomes your friend, celebrates when the berry lands, and appears in the **Pokédex**. Friends have a gold heart above them even when names are hidden. Click a friend’s Pokédex entry to find it in its clearing. Tap a berry bush and Shinx walks over. When Shinx arrives, the berries pop out and fly toward your pouch. Each bush regrows in 22 seconds. The shared pouch includes Oran, Pecha, Cheri, Chesto, Rawst, Aspear, Lum, and Sitrus Berries. Berries, friendship, Pokédex entries, and the name preference persist between sessions.
 
 Select a befriended Pokémon and choose **Bring to desktop**. Desktop friends take short walks, find new spots near Shinx, and follow along when Shinx moves. They stay where they are while Shinx is locked. Click a desktop friend or use Shinx’s **Play** button to play together. Right-click a friend to send it home, or use **Return a friend to World** in World to choose one. **Return all to World** sends the whole group home.
+
+<img src="docs/screenshots/desktop-friends.png" alt="Shinx on the desktop with four Pokémon friends, including Piplup, Eevee, and Charmander" width="300">
 
 **Settings → Shinx behavior → Open admin Pokédex** opens the full visitor catalog in World. Choose **Standard** or **Shiny** to invite that form directly to your desktop. Admin invites leave your friendship progress intact.
 
