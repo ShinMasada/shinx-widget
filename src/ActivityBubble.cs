@@ -5,12 +5,18 @@ namespace ShinxWidget
 {
     internal sealed class ActivityBubble
     {
+        internal const double ReadyNoticeSeconds = 10;
         internal string Key, Source, Context, Status, Progress, Usage;
         internal double Started;
         internal double? Finished;
-        internal bool AwaitingApproval;
+        internal bool AwaitingApproval, CanOpenChat, ReplyReady;
 
         internal string Title { get { return Context == null ? Source : Source + " · " + Context; } }
+
+        internal bool NoticeExpired(double now)
+        {
+            return Finished.HasValue && now - Finished.Value >= (ReplyReady ? ReadyNoticeSeconds : 6);
+        }
 
         internal static string ContextLabel(string value)
         {

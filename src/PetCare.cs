@@ -4,7 +4,7 @@ using System.Web.Script.Serialization;
 
 namespace ShinxWidget
 {
-    internal enum CareAction { Feed, Play, Nap }
+    internal enum CareAction { Feed, Play, Nap, Wake }
 
     internal sealed class PetCare
     {
@@ -105,6 +105,9 @@ namespace ShinxWidget
                     if (IsNapping) return "Shinx is already napping";
                     NapUntil = UpdatedAt + NapSeconds;
                     return "Shinx is taking a nap";
+                case CareAction.Wake:
+                    NapUntil = 0;
+                    return "Shinx woke up";
                 default: throw new ArgumentOutOfRangeException("action");
             }
         }

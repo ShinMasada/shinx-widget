@@ -27,6 +27,7 @@
   let path = location.pathname;
   let lastUser, latestAnswer, answerChanged = false;
   const recentUsers = new Set();
+  const respondingToApproval = new WeakMap();
 
   function conversation() {
     const root = document.querySelector("main") ?? document;
@@ -60,17 +61,45 @@
     return (button.getAttribute("aria-label") || button.textContent).trim();
   }
 
-  function waitingForApproval(turn) {
-    const areas = turn ? [turn] : [];
-    if (request) areas.push(...document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]'));
-    return areas.some(area => {
-      const labels = Array.from(area.querySelectorAll(buttonSelector)).filter(button =>
-        visible(button) && !button.disabled && button.getAttribute("aria-disabled") !== "true").map(labelFor);
-      const canReject = labels.some(label => /^(deny|decline|reject|don['’]t allow|do not allow)$/i.test(label));
-      const canCancel = canReject || labels.some(label => /^cancel$/i.test(label));
-      const canAllow = labels.some(label => /^(approve|allow|allow once|always allow|approve once|grant access)$/i.test(label));
-      return (canAllow && canCancel) || (canReject && labels.some(label => /^confirm(?: action)?$/i.test(label)));
+  function approvalAction(button) {
+    const label = labelFor(button);
+    if (/^(approve|allow|allow once|always allow|approve once|grant access)$/i.test(label)) return "allow";
+    if (/^(deny|decline|reject|don['’]t allow|do not allow)$/i.test(label)) return "reject";
+    if (/^cancel$/i.test(label)) return "cancel";
+    if (/^confirm(?: action)?$/i.test(label)) return "confirm";
+  }
+
+  function approvalGroups(turn) {
+    const now = Date.now();
+    const dialogs = request ? Array.from(document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]')) : [];
+    const areas = turn && !dialogs.includes(turn) ? [...dialogs, turn] : dialogs;
+    return areas.flatMap(area => {
+      const choices = Array.from(area.querySelectorAll(buttonSelector)).flatMap(button => {
+        if ((area === turn && dialogs.some(dialog => dialog !== turn && dialog.contains(button))) ||
+            !visible(button) || button.disabled || button.matches(":disabled") ||
+            button.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"]') ||
+            (respondingToApproval.get(button) ?? 0) > now) return [];
+        const action = approvalAction(button);
+        return action ? [{ button, action }] : [];
+      });
+      const actions = new Set(choices.map(choice => choice.action));
+      const pending = (actions.has("allow") && (actions.has("reject") || actions.has("cancel"))) ||
+        (actions.has("confirm") && actions.has("reject"));
+      return pending ? [choices.map(choice => choice.button)] : [];
     });
+  }
+
+  function submittedApproval(button) {
+    if (request?.phase !== "approval" || !button) return false;
+    const group = approvalGroups(conversation().turn).find(buttons => buttons.includes(button));
+    if (!group) return false;
+    const grace = 1500, id = request.id;
+    const until = Date.now() + grace;
+    for (const choice of group) respondingToApproval.set(choice, until);
+    const recheck = () => { if (request?.id === id) inspect(); };
+    setTimeout(recheck, 0);
+    setTimeout(recheck, grace);
+    return true;
   }
 
   function visiblePhase(turn) {
@@ -108,7 +137,7 @@
     connectPage();
     try {
       port?.postMessage({ id: request.id, startedAt: request.startedAt, startedLate: request.startedLate,
-        phase: status, title: request.title });
+        phase: status, title: request.title, path: location.pathname });
     }
     catch { port = undefined; }
   }
@@ -179,9 +208,10 @@
 
     const now = Date.now();
     const stop = visibleStop();
-    const needsApproval = waitingForApproval(view.turn);
     const streaming = Boolean(view.reply?.matches(streamingSelector) || view.reply?.querySelector(streamingSelector));
     const answerComplete = view.answer && view.reply && Array.from(view.reply.querySelectorAll(completedSelector)).some(visible);
+    const settledAnswer = answerComplete && !stop && !streaming && (!request || view.answer !== request.baseline);
+    const needsApproval = !settledAnswer && approvalGroups(view.turn).length > 0;
     const pagePhase = !answerComplete || stop || streaming ? visiblePhase(view.turn) : undefined;
     const pageBusy = needsApproval || stop || streaming || pagePhase;
     if (newUser && request?.user && request.user !== view.user)
@@ -226,7 +256,7 @@
     const title = document.title === "ChatGPT" ? undefined : document.title.trim().slice(0, 140) || undefined;
     const titleChanged = request.title !== title;
     request.title = title;
-    if (heartbeat || nextPhase !== request.phase || titleChanged || !port) send(nextPhase);
+    if (heartbeat || nextPhase !== request.phase || titleChanged || pathChanged || !port) send(nextPhase);
     request.phase = nextPhase;
   }
 
@@ -240,7 +270,7 @@
   }).observe(document.documentElement, {
     subtree: true, childList: true, characterData: true, attributes: true,
     attributeFilter: ["aria-label", "aria-hidden", "aria-disabled", "aria-busy", "data-testid", "data-is-streaming",
-      "data-streaming", "class", "hidden", "title", "open", "disabled"]
+      "data-streaming", "class", "hidden", "title", "open", "disabled", "inert", "style"]
   });
   function submitted() {
     if (request) return;
@@ -256,6 +286,7 @@
   }
 
   document.addEventListener("click", event => {
+    if (submittedApproval(event.target.closest?.(buttonSelector))) return;
     if (event.target.closest?.(stopSelector)) {
       if (request) request.stopped = true;
       return;

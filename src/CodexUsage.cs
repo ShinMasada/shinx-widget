@@ -331,6 +331,14 @@ namespace ShinxWidget
                 .OrderByDescending(file => file.LastWriteTimeUtc).Take(6);
         }
 
+        internal static IEnumerable<FileInfo> RecentActivityTranscripts()
+        {
+            DateTime cutoff = DateTime.UtcNow.AddMinutes(-30);
+            return CodexRoots().Distinct(StringComparer.OrdinalIgnoreCase).SelectMany(root => DatedFolders(root, 7))
+                .Where(Directory.Exists).SelectMany(folder => new DirectoryInfo(folder).EnumerateFiles("rollout-*.jsonl"))
+                .Where(file => file.LastWriteTimeUtc > cutoff).OrderByDescending(file => file.LastWriteTimeUtc).Take(18);
+        }
+
         internal static string FindTranscript(string session, string transcript)
         {
             if (String.IsNullOrEmpty(session) || session.Length > 128 ||

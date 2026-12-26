@@ -23,7 +23,8 @@ $icon = Join-Path $PSScriptRoot 'assets\Shinx.ico'
 $dlls = @(
     'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Xaml.dll',
     'System.Web.Extensions.dll', 'System.Xml.Linq.dll', 'WPF\WindowsBase.dll',
-    'WPF\PresentationCore.dll', 'WPF\PresentationFramework.dll'
+    'WPF\PresentationCore.dll', 'WPF\PresentationFramework.dll',
+    'WPF\UIAutomationClient.dll', 'WPF\UIAutomationTypes.dll'
 )
 $references = $dlls | ForEach-Object { '/reference:' + (Join-Path $framework $_) }
 $sources = Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter '*.cs' |

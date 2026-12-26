@@ -20,22 +20,47 @@ namespace ShinxWidget
             internal long Sequence, PromptTime;
             internal int PlanDone, PlanTotal;
             internal string Session, Id, Transcript, Project;
-            internal Task<string> TranscriptCheck;
+            internal NativeWindow ChatWindow;
+            internal Task<TranscriptProgress> TranscriptCheck;
             internal readonly Dictionary<string, string> Tools = new Dictionary<string, string>();
+            internal readonly Dictionary<string, long> PendingApprovals = new Dictionary<string, long>();
+            internal readonly Dictionary<string, long> ToolResults = new Dictionary<string, long>();
             internal string RecentTool;
-            internal bool Waiting;
+            internal long LastToolResult;
+            internal bool Waiting { get { return PendingApprovals.Count > 0; } }
+        }
+
+        private sealed class TranscriptProgress
+        {
+            internal string Completion;
+            internal readonly Dictionary<string, long> ToolResults = new Dictionary<string, long>();
+        }
+
+        private sealed class Notice
+        {
+            internal ActivityBubble Bubble;
+            internal NativeWindow Window;
         }
 
         private readonly Dictionary<string, Turn> turns = new Dictionary<string, Turn>();
         private readonly HashSet<string> finished = new HashSet<string>();
         private readonly Queue<string> finishOrder = new Queue<string>();
         private long nextSequence;
-        private readonly List<ActivityBubble> notices = new List<ActivityBubble>();
+        private readonly List<Notice> notices = new List<Notice>();
+        private readonly CodexTranscriptActivity transcripts = new CodexTranscriptActivity();
+        private Task<CodexTranscriptActivity.ActiveTurn[]> discovery;
+        private double nextDiscovery;
+        private bool discover;
         internal bool Connected { get; private set; }
         internal bool Working { get { return turns.Count > 0; } }
         private Turn Current { get { return turns.Values.OrderByDescending(entry => entry.Sequence).FirstOrDefault(); } }
         internal string Session { get { var current = Current; return current == null ? null : current.Session; } }
         internal string Transcript { get { var current = Current; return current == null ? null : current.Transcript; } }
+
+        internal void EnableDiscovery()
+        {
+            discover = true;
+        }
 
         internal void Reset()
         {
@@ -44,6 +69,7 @@ namespace ShinxWidget
             finishOrder.Clear();
             notices.Clear();
             Connected = false;
+            discover = false;
         }
 
         private static string Status(Turn turn)
@@ -57,6 +83,7 @@ namespace ShinxWidget
         internal bool Receive(CodexUpdate update, double now)
         {
             Connected = true;
+            discover = true;
             Turn turn;
             turns.TryGetValue(update.Session, out turn);
             string id = update.Turn == "session" ? null : update.Turn;
@@ -96,21 +123,60 @@ namespace ShinxWidget
             }
             if (update.Transcript != null) turn.Transcript = update.Transcript;
             if (update.Project != null) turn.Project = update.Project;
-            turn.Waiting = update.Phase == "permission";
+            if ((update.Phase == "started" || update.Phase == "permission") &&
+                (turn.ChatWindow.Handle == IntPtr.Zero ||
+                 !turn.ChatWindow.IsSame(WindowsApi.Identify(turn.ChatWindow.Handle))))
+            {
+                turn.ChatWindow = CodexChatWindow.Capture(update.Foreground, turn.Project);
+            }
+            long occurred = update.HookTime ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             switch (update.Phase)
             {
                 case "started":
+                    break;
                 case "permission":
+                    bool alreadyFinished = update.Tool == "current"
+                        ? occurred <= turn.LastToolResult : turn.ToolResults.ContainsKey(update.Tool);
+                    long pendingSince;
+                    if (!alreadyFinished && (!turn.PendingApprovals.TryGetValue(update.Tool, out pendingSince) ||
+                        occurred > pendingSince))
+                    {
+                        turn.PendingApprovals[update.Tool] = occurred;
+                        turn.NextCheck = now;
+                    }
                     break;
                 case "tool-ended":
-                    turn.Tools.Remove(update.Tool);
+                    RecordToolResult(turn, update.Tool, occurred);
                     break;
                 default:
-                    turn.Tools[update.Tool] = Label(update.Phase);
-                    turn.RecentTool = update.Tool;
+                    long completedAt;
+                    if (!turn.ToolResults.TryGetValue(update.Tool, out completedAt) ||
+                        (update.Tool == "current" && occurred > completedAt))
+                    {
+                        turn.Tools[update.Tool] = Label(update.Phase);
+                        turn.RecentTool = update.Tool;
+                    }
                     break;
             }
             return false;
+        }
+
+        private static void RecordToolResult(Turn turn, string tool, long occurred)
+        {
+            long previous, pending;
+            if (turn.ToolResults.TryGetValue(tool, out previous) && occurred < previous) return;
+            turn.ToolResults[tool] = occurred;
+            turn.LastToolResult = Math.Max(turn.LastToolResult, occurred);
+            if (tool != "current" || !turn.PendingApprovals.TryGetValue(tool, out pending) || occurred >= pending)
+            {
+                turn.PendingApprovals.Remove(tool);
+                turn.Tools.Remove(tool);
+            }
+            if (turn.PendingApprovals.TryGetValue("current", out pending) && occurred >= pending)
+            {
+                turn.PendingApprovals.Remove("current");
+                turn.Tools.Remove("current");
+            }
         }
 
         private static bool Matches(Turn turn, string id)
@@ -136,15 +202,17 @@ namespace ShinxWidget
         private bool End(Turn turn, string phase, double now)
         {
             Close(turn);
-            notices.Add(new ActivityBubble { Key = turn.Sequence.ToString(), Source = "Codex", Context = turn.Project,
-                Started = turn.Started, Finished = now,
+            var bubble = new ActivityBubble { Key = turn.Sequence.ToString(), Source = "Codex", Context = turn.Project,
+                Started = turn.Started, Finished = now, ReplyReady = phase == "ready", CanOpenChat = true,
                 Status = phase == "ready" ? "Reply ready!" : (phase == "ended" ? "Turn ended" : "Interrupted"),
-                Progress = ElapsedTime(now - turn.Started) + " total" });
+                Progress = ElapsedTime(now - turn.Started) + " total" };
+            notices.Add(new Notice { Bubble = bubble, Window = turn.ChatWindow });
             return phase == "ready";
         }
 
-        internal bool CheckCompletions(double now)
+        internal bool CheckCompletions(double now, bool watchTranscripts)
         {
+            if (discover && watchTranscripts) DiscoverTurns(now);
             bool replyReady = false;
             foreach (var turn in turns.Values.ToArray())
             {
@@ -154,8 +222,13 @@ namespace ShinxWidget
                     turn.TranscriptCheck = null;
                     if (check.Status == TaskStatus.RanToCompletion && check.Result != null)
                     {
-                        replyReady |= End(turn, check.Result, now);
-                        continue;
+                        var progress = check.Result;
+                        if (progress.Completion != null)
+                        {
+                            replyReady |= End(turn, progress.Completion, now);
+                            continue;
+                        }
+                        foreach (var result in progress.ToolResults) RecordToolResult(turn, result.Key, result.Value);
                     }
                 }
                 if (now - turn.Seen > 1800)
@@ -167,60 +240,64 @@ namespace ShinxWidget
                 turn.NextCheck = now + 2;
                 string session = turn.Session, id = turn.Id, transcript = turn.Transcript;
                 long promptTime = turn.PromptTime;
-                turn.TranscriptCheck = Task.Run(() => ReadCompletion(session, id, transcript, promptTime));
+                bool watchTools = turn.Waiting;
+                turn.TranscriptCheck = Task.Run(() => ReadProgress(session, id, transcript, promptTime, watchTools));
             }
             return replyReady;
         }
 
-        internal static string ReadCompletion(string session, string id, string transcript, long promptTime)
+        private void DiscoverTurns(double now)
+        {
+            if (discovery != null && discovery.IsCompleted)
+            {
+                var scan = discovery;
+                discovery = null;
+                if (scan.Status == TaskStatus.RanToCompletion)
+                {
+                    long wallTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    foreach (var active in scan.Result) ObserveTranscriptTurn(active, now, wallTime);
+                }
+            }
+            if (discovery != null || now < nextDiscovery) return;
+            nextDiscovery = now + 2.5;
+            discovery = Task.Run(() => transcripts.ReadActiveTurns());
+        }
+
+        private void ObserveTranscriptTurn(CodexTranscriptActivity.ActiveTurn active, double now, long wallTime)
+        {
+            if (finished.Contains(active.Session + "/" + active.Id)) return;
+            Turn current;
+            double seen = now - Math.Max(0, wallTime - active.WrittenAt) / 1000.0;
+            if (turns.TryGetValue(active.Session, out current))
+            {
+                if (current.Id == active.Id || (current.Id == null && Math.Abs(current.PromptTime - active.StartedAt) <= 5000))
+                {
+                    if (current.Id == null)
+                    {
+                        current.Id = active.Id;
+                        current.TranscriptCheck = null;
+                        current.NextCheck = now;
+                    }
+                    current.Transcript = active.Transcript;
+                    current.Seen = Math.Max(current.Seen, seen);
+                    return;
+                }
+                if (active.StartedAt <= current.PromptTime) return;
+                Close(current);
+            }
+            Connected = true;
+            turns[active.Session] = new Turn { Session = active.Session, Id = active.Id, Sequence = ++nextSequence,
+                Started = now - Math.Max(0, wallTime - active.StartedAt) / 1000.0, PromptTime = active.StartedAt,
+                Seen = seen, Transcript = active.Transcript, Project = active.Project };
+        }
+
+        private static TranscriptProgress ReadProgress(string session, string id, string transcript, long promptTime, bool watchTools)
         {
             try
             {
                 string path = CodexUsage.FindTranscript(session, transcript);
                 if (path == null) return null;
-                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                {
-                    const int maxBytes = 512 * 1024;
-                    long start = Math.Max(0, stream.Length - maxBytes);
-                    stream.Position = start;
-                    var buffer = new byte[maxBytes];
-                    int count = 0, read;
-                    while (count < buffer.Length && (read = stream.Read(buffer, count, buffer.Length - count)) > 0) count += read;
-                    var lines = Encoding.UTF8.GetString(buffer, 0, count).Split('\n');
-                    var json = new JavaScriptSerializer();
-                    for (int i = lines.Length - 1; i >= (start == 0 ? 0 : 1); i--)
-                    {
-                        string line = lines[i];
-                        if (!line.Contains("\"event_msg\"") || (!line.Contains("\"task_complete\"") && !line.Contains("\"turn_aborted\""))) continue;
-                        try
-                        {
-                            var row = json.DeserializeObject(line) as Dictionary<string, object>;
-                            object data;
-                            if (row == null || !row.ContainsKey("type") || !Equals(row["type"], "event_msg") ||
-                                !row.TryGetValue("payload", out data)) continue;
-                            var payload = data as Dictionary<string, object>;
-                            string eventId = CodexUpdate.Read(payload, "turn_id"), root = CodexUpdate.Read(payload, "root_turn_id");
-                            if (eventId == null || (root != null && root != eventId)) continue;
-                            if (id != null)
-                            {
-                                if (id != eventId) continue;
-                            }
-                            else
-                            {
-                                DateTimeOffset stamp;
-                                if (!DateTimeOffset.TryParse(CodexUpdate.Read(row, "timestamp"), CultureInfo.InvariantCulture,
-                                    DateTimeStyles.AssumeUniversal, out stamp) || stamp.ToUnixTimeMilliseconds() < promptTime) continue;
-                            }
-                            switch (CodexUpdate.Read(payload, "type"))
-                            {
-                                case "turn_aborted": return "interrupted";
-                                case "task_complete": return String.IsNullOrWhiteSpace(CodexUpdate.Read(payload, "last_agent_message")) ? "ended" : "ready";
-                            }
-                        }
-                        catch (ArgumentException) { }
-                        catch (InvalidOperationException) { }
-                    }
-                }
+                return ReadProgressTail(path, id, promptTime, watchTools);
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
@@ -229,19 +306,84 @@ namespace ShinxWidget
             return null;
         }
 
+        private static TranscriptProgress ReadProgressTail(string path, string id, long promptTime, bool watchTools)
+        {
+            var progress = new TranscriptProgress();
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                const int maxBytes = 512 * 1024;
+                long start = Math.Max(0, stream.Length - maxBytes);
+                stream.Position = start;
+                var buffer = new byte[maxBytes];
+                int count = 0, read;
+                while (count < buffer.Length && (read = stream.Read(buffer, count, buffer.Length - count)) > 0) count += read;
+                var lines = Encoding.UTF8.GetString(buffer, 0, count).Split('\n');
+                var json = new JavaScriptSerializer();
+                for (int i = lines.Length - 1; i >= (start == 0 ? 0 : 1); i--)
+                {
+                    string line = lines[i];
+                    if (!line.Contains("\"task_complete\"") && !line.Contains("\"turn_aborted\"") &&
+                        (!watchTools || (!line.Contains("\"function_call_output\"") && !line.Contains("\"custom_tool_call_output\""))))
+                        continue;
+                    try
+                    {
+                        var row = json.DeserializeObject(i == 0 ? line.TrimStart('\uFEFF') : line) as Dictionary<string, object>;
+                        object data;
+                        if (row == null || !row.TryGetValue("payload", out data)) continue;
+                        var payload = data as Dictionary<string, object>;
+                        string eventId = CodexUpdate.Read(payload, "turn_id"), root = CodexUpdate.Read(payload, "root_turn_id");
+                        if ((eventId != null && id != null && eventId != id) || (root != null && root != eventId)) continue;
+                        DateTimeOffset stamp;
+                        bool onTime = DateTimeOffset.TryParse(CodexUpdate.Read(row, "timestamp"), CultureInfo.InvariantCulture,
+                            DateTimeStyles.AssumeUniversal, out stamp) && stamp.ToUnixTimeMilliseconds() >= promptTime;
+                        string type = CodexUpdate.Read(payload, "type");
+                        string rowType = CodexUpdate.Read(row, "type");
+                        if (rowType == "event_msg" && eventId != null && (id != null || onTime))
+                        {
+                            if (type == "turn_aborted") progress.Completion = "interrupted";
+                            if (type == "task_complete")
+                                progress.Completion = String.IsNullOrWhiteSpace(CodexUpdate.Read(payload, "last_agent_message")) ? "ended" : "ready";
+                            if (progress.Completion != null) break;
+                        }
+                        else if (watchTools && onTime && rowType == "response_item" &&
+                            (type == "function_call_output" || type == "custom_tool_call_output"))
+                        {
+                            string tool = CodexUpdate.Read(payload, "call_id");
+                            if (!String.IsNullOrEmpty(tool) && !progress.ToolResults.ContainsKey(tool))
+                                progress.ToolResults.Add(tool, stamp.ToUnixTimeMilliseconds());
+                        }
+                    }
+                    catch (ArgumentException) { }
+                    catch (InvalidOperationException) { }
+                }
+            }
+            return progress;
+        }
+
         internal void AddBubbles(List<ActivityBubble> bubbles, double now, bool visible, string usage)
         {
-            notices.RemoveAll(entry => now - entry.Finished.Value >= 6);
+            notices.RemoveAll(entry => entry.Bubble.NoticeExpired(now));
             if (!visible) return;
-            bubbles.AddRange(notices);
+            bubbles.AddRange(notices.Select(notice => notice.Bubble));
             var current = usage == null ? null : Current;
             foreach (var turn in turns.Values)
             {
                 string elapsed = ElapsedTime(now - turn.Started);
                 bubbles.Add(new ActivityBubble { Key = turn.Sequence.ToString(), Source = "Codex", Context = turn.Project, Started = turn.Started,
-                    Status = Status(turn), AwaitingApproval = turn.Waiting, Usage = turn == current ? usage : null, Progress = turn.PlanTotal > 0
+                    Status = Status(turn), AwaitingApproval = turn.Waiting, CanOpenChat = true,
+                    Usage = turn == current ? usage : null, Progress = turn.PlanTotal > 0
                         ? turn.PlanDone + "/" + turn.PlanTotal + " steps · " + elapsed : elapsed + " elapsed" });
             }
+        }
+
+        internal bool OpenChat(string key)
+        {
+            long sequence;
+            if (!Int64.TryParse(key, out sequence)) return false;
+            var turn = turns.Values.FirstOrDefault(item => item.Sequence == sequence);
+            if (turn != null) return CodexChatWindow.Open(turn.ChatWindow, turn.Project);
+            var notice = notices.FirstOrDefault(item => item.Bubble.Key == key);
+            return notice != null && CodexChatWindow.Open(notice.Window, notice.Bubble.Context);
         }
 
         internal static string ElapsedTime(double seconds)
@@ -286,6 +428,7 @@ namespace ShinxWidget
         public int? WeeklyRemaining { get; set; }
         public long? WeeklyObservedAt { get; set; }
         public long? WeeklyResetsAt { get; set; }
+        internal NativeWindow Foreground;
 
         internal WeeklyLimit Weekly
         {
@@ -378,7 +521,7 @@ namespace ShinxWidget
 
             string session = Read(hook, "session_id") ?? "";
             string turn = Read(hook, "turn_id");
-            string tool = Read(hook, "tool_use_id") ?? "current";
+            string tool = Read(hook, "tool_use_id") ?? Read(hook, "call_id") ?? "current";
             if (!Identifier.IsMatch(session) || (turn != null && !Identifier.IsMatch(turn))) return null;
             if (!Identifier.IsMatch(tool)) tool = "current";
             string directory = (Read(hook, "cwd") ?? "").TrimEnd('\\', '/');
@@ -432,6 +575,18 @@ namespace ShinxWidget
                     Path.Combine(CodexUsage.LocalProfiles().FirstOrDefault() ?? "", ".codex");
                 return Path.Combine(folder, "hooks.json");
             }
+        }
+
+        internal static bool IsInstalled()
+        {
+            try
+            {
+                string path = ConfigPath;
+                return File.Exists(path) && File.ReadAllText(path).Contains(StatusMessage);
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            catch (ArgumentException) { return false; }
         }
 
         internal static void Configure(string path, bool install)

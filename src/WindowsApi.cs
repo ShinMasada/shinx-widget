@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows;
 
 namespace ShinxWidget
@@ -63,6 +65,18 @@ namespace ShinxWidget
             internal int X, Y;
         }
 
+        private delegate bool WindowCallback(IntPtr window, IntPtr data);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(WindowCallback callback, IntPtr data);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowText(IntPtr window, StringBuilder title, int capacity);
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr window);
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindowAsync(IntPtr window, int command);
+        [DllImport("user32.dll")]
+        internal static extern bool AllowSetForegroundWindow(uint processId);
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")]
@@ -102,6 +116,36 @@ namespace ShinxWidget
         internal static NativeWindow Foreground()
         {
             return Identify(GetForegroundWindow());
+        }
+
+        internal static List<NativeWindow> TopLevelWindows()
+        {
+            const uint owner = 4;
+            var windows = new List<NativeWindow>();
+            EnumWindows(delegate(IntPtr handle, IntPtr data)
+            {
+                if (IsWindowVisible(handle) && GetWindow(handle, owner) == IntPtr.Zero)
+                {
+                    var window = Identify(handle);
+                    if (window.Handle != IntPtr.Zero) windows.Add(window);
+                }
+                return true;
+            }, IntPtr.Zero);
+            return windows;
+        }
+
+        internal static string WindowTitle(NativeWindow window)
+        {
+            var title = new StringBuilder(512);
+            GetWindowText(window.Handle, title, title.Capacity);
+            return title.ToString();
+        }
+
+        internal static bool Activate(NativeWindow window)
+        {
+            if (!window.IsSame(Identify(window.Handle)) || !IsWindowVisible(window.Handle)) return false;
+            if (IsIconic(window.Handle)) ShowWindowAsync(window.Handle, 9);
+            return SetForegroundWindow(window.Handle);
         }
 
         internal static NativeWindow Identify(IntPtr handle)
@@ -212,11 +256,12 @@ namespace ShinxWidget
                 Math.Max(work.Top + vertical, Math.Min(work.Bottom - vertical, point.Y)));
         }
 
-        internal static void ConfigureOverlay(IntPtr window, bool clickThrough = false)
+        internal static void ConfigureOverlay(IntPtr window, bool clickThrough = false, bool activateOnClick = false)
         {
             long oldStyle = GetWindowLongPtr(window, GwlExStyle).ToInt64();
             const int wsExTransparent = 0x20;
-            long style = oldStyle | WsExNoActivate | WsExToolWindow;
+            long style = oldStyle | WsExToolWindow;
+            style = activateOnClick ? style & ~WsExNoActivate : style | WsExNoActivate;
             if (clickThrough) style |= wsExTransparent;
             SetWindowLongPtr(window, GwlExStyle, new IntPtr(style));
         }

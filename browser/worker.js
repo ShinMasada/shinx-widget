@@ -10,6 +10,7 @@ let activitySupported = false, pageStatusSupported = false;
 let replyRetry, retryDelay = 1000;
 const chatGptPages = new Set();
 const webReplies = new Map();
+const recentReplies = new Map();
 const webPhases = new Set(["thinking", "searching", "researching", "writing", "approval", "ready", "stopped", "cleared"]);
 const chatRequests = new Map();
 const replyEndpoints = [
@@ -43,6 +44,11 @@ chrome.tabs.onRemoved.addListener(tabId => {
 });
 chrome.tabs.onReplaced.addListener(refresh);
 chrome.tabs.onUpdated.addListener((id, change, tab) => {
+  if ("url" in change) {
+    for (const [replyId, recent] of recentReplies) {
+      if (recent.page.sender.tab.id === id && !sameChatPath(change.url, recent.reply.path)) forgetRecentReply(replyId);
+    }
+  }
   if ((id === active?.tabId || tab.active) &&
       ("url" in change || change.status === "loading" ||
        (change.status === "complete" && !active) || "pinned" in change)) {
@@ -107,11 +113,13 @@ function openConnection() {
         try { page.postMessage({ type: "shinx-chatgpt-sync" }); }
         catch { /* The tab may have closed during reconnection. */ }
       }
+    } else if (request?.type === "open-chat" || request?.type === "open-approval") {
+      void openChat(request.id, request.type === "open-approval").catch(() => {});
     } else {
       void closeActive(request).catch(() => {});
     }
   });
-  port.postMessage({ type: "hello", browser, chatgpt: true });
+  port.postMessage({ type: "hello", browser, chatgpt: true, openChat: true, openApproval: true });
   return port;
 }
 
@@ -133,11 +141,15 @@ function connectChatGpt(port) {
     if (terminal && previous?.id !== message.id) return;
     if (!terminal && previous && previous.id !== message.id)
       sendWebReply({ ...previous, phase: "cleared" });
-    const reply = { id: message.id, startedAt: message.startedAt, phase: message.phase };
+    const path = typeof message.path === "string" && message.path.startsWith("/") && message.path.length <= 1024
+      ? message.path : new URL(sender.url).pathname;
+    const reply = { id: message.id, startedAt: message.startedAt, phase: message.phase, path };
     if (typeof message.title === "string") reply.title = message.title.slice(0, 140);
     if (message.startedLate === true) reply.startedLate = true;
-    if (terminal) webReplies.delete(port);
-    else webReplies.set(port, reply);
+    if (terminal) {
+      webReplies.delete(port);
+      if (message.phase !== "cleared") rememberRecentReply(port, reply);
+    } else webReplies.set(port, reply);
     stopRetryIfIdle();
     try {
       if (!connection && !terminal && replyRetry === undefined) openConnection();
@@ -148,6 +160,9 @@ function connectChatGpt(port) {
     chatGptPages.delete(port);
     const reply = webReplies.get(port);
     webReplies.delete(port);
+    for (const [id, recent] of recentReplies) {
+      if (recent.page === port) forgetRecentReply(id);
+    }
     stopRetryIfIdle();
     if (reply) sendWebReply({ ...reply, phase: "cleared" });
     reportChatGptPages();
@@ -194,10 +209,51 @@ async function rediscoverChatGptPages(nativePort) {
   } catch { /* The next page connection can still report tab access. */ }
 }
 
-function sendWebReply(reply) {
+function sendWebReply({ path, ...reply }) {
   if (!activitySupported || !connection) return;
   try { connection.postMessage({ type: "chatgpt", ...reply }); }
   catch { /* The native port can close between checking and sending. */ }
+}
+
+function rememberRecentReply(page, reply) {
+  // Leave room for transport delay around the ten-second desktop notice.
+  const lifetime = reply.phase === "ready" ? 15000 : 10000;
+  recentReplies.set(reply.id, { page, reply, expiresAt: Date.now() + lifetime });
+  setTimeout(() => forgetRecentReply(reply.id), lifetime);
+  if (recentReplies.size > 64) forgetRecentReply(recentReplies.keys().next().value);
+}
+
+function forgetRecentReply(id) {
+  const recent = recentReplies.get(id);
+  if (!recent) return;
+  recentReplies.delete(id);
+  sendWebReply({ ...recent.reply, phase: "cleared" });
+}
+
+function sameChatPath(url, path) {
+  if (!url?.startsWith("https://chatgpt.com/")) return false;
+  return new URL(url).pathname === path;
+}
+
+function chatTarget(id, approvalOnly) {
+  for (const [page, reply] of webReplies) {
+    if (reply.id === id && (!approvalOnly || reply.phase === "approval")) return { page, reply };
+  }
+  const recent = recentReplies.get(id);
+  if (!approvalOnly && recent?.expiresAt > Date.now()) return recent;
+}
+
+async function openChat(id, approvalOnly) {
+  const target = chatTarget(id, approvalOnly);
+  if (!target) return;
+  const tab = await chrome.tabs.get(target.page.sender.tab.id);
+  const live = chatTarget(id, approvalOnly);
+  if (live?.page !== target.page || !sameChatPath(tab.url, live.reply.path)) return;
+  const updated = await chrome.tabs.update(tab.id, { active: true });
+  const window = await chrome.windows.get(updated.windowId);
+  const focused = chatTarget(id, approvalOnly);
+  if (focused?.page !== target.page || !sameChatPath(updated.url, focused.reply.path)) return;
+  await chrome.windows.update(window.id, window.state === "minimized" ? { state: "normal", focused: true } : { focused: true });
 }
 
 async function readActive() {

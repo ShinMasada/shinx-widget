@@ -377,6 +377,20 @@ namespace ShinxWidget
             Setting<Button>("WalkNow").Click += delegate { focus.WalkNow(); };
             Setting<Button>("BringBack").Click += delegate { BringBack(); };
             Setting<Button>("OpenWorld").Click += delegate { ShowWorld(); };
+            var returnFriends = Setting<Button>("ReturnFriends");
+            Action refreshReturnFriends = delegate
+            {
+                returnFriends.IsEnabled = world.DesktopFriends.Count > 0;
+                returnFriends.Opacity = returnFriends.IsEnabled ? 1 : 0.55;
+            };
+            refreshReturnFriends();
+            world.Changed += refreshReturnFriends;
+            settingsWindow.Closed += delegate { world.Changed -= refreshReturnFriends; };
+            returnFriends.Click += delegate
+            {
+                focus.ReturnAllCompanions();
+                UpdateStatusLabels();
+            };
             Setting<Button>("OpenAdminDex").Click += delegate { OpenWorld(adminDex: true); };
             SetUpRoaming(feedback);
         }
@@ -480,7 +494,8 @@ namespace ShinxWidget
             try
             {
                 CodexHooks.Configure(CodexHooks.ConfigPath, install);
-                if (!install) focus.ClearCodex();
+                if (install) focus.EnableCodexDiscovery();
+                else focus.ClearCodex();
                 feedback.Text = install ? "Shinx hooks installed. Reload VS Code and trust them in Codex." :
                     "Shinx hooks removed. Reload VS Code to apply the change.";
             }

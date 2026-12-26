@@ -45,7 +45,7 @@ While following, hold **Ctrl** to take out a ball. Hold the left mouse button to
 
 ## Care for Shinx
 
-Hover over Shinx or click it to open **Feed**, **Play**, **Nap**, and **World**. Feed picks a random berry type from the ones you have and restores fullness. In World, you can choose a specific berry. Play raises mood, spends energy, and starts a few seconds of happy hops. A short nap restores energy. Settings shows the three stats under **Shinx behavior**. Shinx remembers them and finishes any remaining nap time when you reopen the app.
+Hover over Shinx or click it to open **Feed**, **Play**, **Nap**, and **World**. Feed picks a random berry type from the ones you have and restores fullness. In World, you can choose a specific berry. Play raises mood, spends energy, and starts a few seconds of happy hops. A short nap restores energy. While Shinx sleeps, select the **Wake** sun button to wake it early. Settings shows the three stats under **Shinx behavior**. Shinx remembers them and finishes any remaining nap time when you reopen the app.
 
 New pets start with full stats. In **Settings → Shinx behavior**, **Refill stats to 100** tops up fullness, mood, and energy once. Turn on **Keep stats at 100** to pause natural decay and play without an energy cost. Turn it off to resume normal care.
 
@@ -55,7 +55,7 @@ Open **World** from the care menu, the tray, or **Shinx behavior**. Explore Clov
 
 A favorite berry gives two friendship points. Other berries give one. At four points the Pokémon becomes your friend, celebrates when the berry lands, and appears in the **Pokédex**. Friends have a gold heart above them even when names are hidden. Click a friend’s Pokédex entry to find it in its clearing. Tap a berry bush and Shinx walks over. When Shinx arrives, the berries pop out and fly toward your pouch. Each bush regrows in 22 seconds. The shared pouch includes Oran, Pecha, Cheri, Chesto, Rawst, Aspear, Lum, and Sitrus Berries. Berries, friendship, Pokédex entries, and the name preference persist between sessions.
 
-Select a befriended Pokémon and choose **Bring to desktop**. Desktop friends take short walks, find new spots near Shinx, and follow along when Shinx moves. They stay where they are while Shinx is locked. Click a desktop friend or use Shinx’s **Play** button to play together. Right-click a friend to send it home, or use **Return a friend to World** in World to choose one. **Return all to World** sends the whole group home.
+Select a befriended Pokémon and choose **Bring to desktop**. Desktop friends take short walks, find new spots near Shinx, and follow along when Shinx moves. They stay where they are while Shinx is locked. Click a desktop friend or use Shinx’s **Play** button to play together. Right-click a friend to send it home, or use **Return a friend to World** in World to choose one. **Return all to World** sends the whole group home. You can also use **Return friends** next to **Open World** under **Shinx behavior**.
 
 <img src="docs/screenshots/desktop-friends.png" alt="Shinx on the desktop with four Pokémon friends, including Piplup, Eevee, and Charmander" width="300">
 
@@ -67,7 +67,7 @@ Each random arrival has a **1 in 150** chance to be shiny by default, including 
 
 1. Open **Settings → AI activity** and choose **Install Codex hooks**. This adds Shinx’s handlers to your Codex `hooks.json` and preserves other handlers.
 2. Reload the VS Code window. In Codex, open **Codex Settings → Hooks** and review and trust the Shinx hooks. If the hook review is unavailable there, use `/hooks` in the local Codex CLI for the same account and reload VS Code again.
-3. Start a local Codex chat. Shinx shows messages such as **Thinking…**, **Editing files…**, **Running tests…**, and **Reply ready!**. The completion jump can be turned off.
+3. Start a local Codex chat. Shinx gives each active chat its own bubble and timer, even across VS Code windows. It can recover an active VS Code chat from the local turn log if its prompt-start hook arrives late or was missed. **Reply ready!** stays visible for about ten seconds, and **Celebrate when a reply is ready** controls the hops and sparkles.
 
 **Preview** runs the animation with sample events. **Remove Shinx hooks** removes Shinx’s handlers. The widget receives activity labels, turn identifiers, and the active session’s local file path through a local pipe. Prompts, edits, and command text stay out of the widget’s activity feed. Run **Install Codex hooks** again if you move the executable. [Codex hooks documentation](https://learn.chatgpt.com/docs/hooks)
 
@@ -87,7 +87,7 @@ The browser extension also detects when a ChatGPT.com reply request starts and e
 
 You can open or restart Shinx while a reply is running. The extension reconnects automatically and carries over its original timer. If the extension itself first sees the reply mid-stream, the bubble shows time since detection.
 
-A bubble turns red when Codex or ChatGPT.com is waiting for approval. Respond to the approval request in the original chat.
+Click an activity bubble to bring its VS Code window or ChatGPT.com tab forward. The shortcut works while a chat is active and while its completion bubble is visible. Red bubbles show that a chat is waiting for approval. Reload the browser extension and refresh your ChatGPT.com tabs after updating to enable the shortcut on the web.
 
 ## Close browser tabs
 
@@ -95,7 +95,7 @@ A bubble turns red when Codex or ChatGPT.com is waiting for approval. Respond to
 2. Enter one domain per line under **Focus rules → Websites**, such as `youtube.com`, then select **Start focus**. Shinx registers its local browser connection when focus starts with website rules. You can also use **Connect Chrome / Edge** in Settings.
 3. Click the extension’s toolbar icon to reconnect. The browser status under **Websites** shows when Shinx is connected. A rule also matches its subdomains.
 
-Shinx closes the matching tab by ID. When the matching tab is the last one, Shinx opens a blank tab first to keep the browser window open. Pinned tabs stay open. The extension sends the domain and tab identifiers through a local connection. Settings are stored in `%LOCALAPPDATA%\ShinxWidget`. [Chrome native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)
+Shinx aims at the active tab’s visible close button. If the button is hidden, Shinx uses the visible tab when it can find it. The extension closes the matching tab by ID. When the matching tab is the last one, Shinx opens a blank tab first to keep the browser window open. Pinned tabs stay open. The extension sends the domain and tab identifiers through a local connection. Settings are stored in `%LOCALAPPDATA%\ShinxWidget`. [Chrome native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)
 
 ## Play the chase
 

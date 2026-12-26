@@ -12,6 +12,7 @@ namespace ShinxWidget
     {
         private const double PlaySeconds = 6.2;
         private const double BerryPause = 0.68;
+        private const double CodexPreviewSeconds = 5, ChatGptPreviewSeconds = 7;
         private sealed class Target
         {
             internal NativeWindow Window, Foreground;
@@ -38,6 +39,7 @@ namespace ShinxWidget
 
         private readonly PetWindow pet;
         private readonly BrowserBridge bridge;
+        private readonly BrowserTabLocator tabLocator = new BrowserTabLocator();
         private readonly DispatcherTimer timer;
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly CodexActivity codex = new CodexActivity();
@@ -58,14 +60,17 @@ namespace ShinxWidget
         private Target candidate, job;
         private double nextSample, candidateSince, stageSince, travelTime, lastTick;
         private bool handled, impactSent;
-        private Point home, from, destination, button, closePosition;
+        private Point home, from, destination, closePosition;
+        private Point? button;
+        private bool aimsAtTabClose;
         private double plannedArrival, careUntil, playUntil, ambientHop = Double.PositiveInfinity;
         private string careFeedback;
         private WindowsApi.Rectangle jobBounds;
         private Stage stage;
         private Point? strollAnchor;
         private double nextRoutine = 3.8, wakeUntil, celebrateUntil, previewSince = -20;
-        private bool previewCelebrated, manualStroll;
+        private bool previewCelebrated, webPreviewCelebrated, manualStroll;
+        private double replyCelebrationDeadline = Double.NegativeInfinity;
         private string reportedPose, reportedCodex, reportedUsage, reportedUsageDetail, reportedProgress, reportedCare, reportedFeedback;
         private bool reportedConnection;
         private bool reportedChatGptConnection;
@@ -122,6 +127,7 @@ namespace ShinxWidget
             this.bridge = bridge;
             this.world = world;
             Settings = settings;
+            if (CodexHooks.IsInstalled()) codex.EnableDiscovery();
             chase = new ChaseGame(UseChaseTool);
             fetch = new FetchBall(pet);
             pet.PixelArt = settings.ClassicArt;
@@ -129,6 +135,7 @@ namespace ShinxWidget
             pet.Interaction += PetInteraction;
             pet.Repositioned += PetRepositioned;
             pet.CareRequested += CareForPet;
+            pet.ChatRequested += OpenChat;
             world.Changed += SyncCompanions;
             SyncCompanions();
             timer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(24) };
@@ -200,7 +207,7 @@ namespace ShinxWidget
         internal void PreviewCodex()
         {
             previewSince = clock.Elapsed.TotalSeconds;
-            previewCelebrated = false;
+            previewCelebrated = webPreviewCelebrated = false;
         }
 
         internal void ClearCodex()
@@ -209,6 +216,12 @@ namespace ShinxWidget
             while (bridge.CodexUpdates.TryDequeue(out discarded)) { }
             codex.Reset();
             previewSince = -20;
+            replyCelebrationDeadline = Double.NegativeInfinity;
+        }
+
+        internal void EnableCodexDiscovery()
+        {
+            codex.EnableDiscovery();
         }
 
         internal void Toggle()
@@ -252,7 +265,7 @@ namespace ShinxWidget
             ambientHop = Double.PositiveInfinity;
             pet.CancelCelebration();
             pet.SetPose(PetPose.Idle);
-            pet.Aim(null, false);
+            pet.Aim(null);
         }
 
         private void PetInteraction()
@@ -272,6 +285,7 @@ namespace ShinxWidget
             }
             double now = clock.Elapsed.TotalSeconds;
             if (action == CareAction.Play && now < playUntil) return;
+            if (action == CareAction.Wake && pet.Pose != PetPose.Sleep && !care.IsNapping) return;
             long wallTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             care.Advance(wallTime);
             bool play = action == CareAction.Play && care.Energy >= 15;
@@ -279,7 +293,7 @@ namespace ShinxWidget
             if (action != CareAction.Play || play)
             {
                 Interrupt();
-                wakeUntil = 0;
+                wakeUntil = action == CareAction.Wake && Settings.Mode == PetMode.Sleep ? now + 8 : 0;
                 if (play)
                 {
                     playUntil = now + PlaySeconds;
@@ -319,6 +333,18 @@ namespace ShinxWidget
             }
             catch (IOException) { careFeedback = "Couldn’t send the friend back to World."; }
             catch (UnauthorizedAccessException) { careFeedback = "Couldn’t send the friend back to World."; }
+        }
+
+        internal void ReturnAllCompanions()
+        {
+            if (world.DesktopFriends.Count == 0) return;
+            try
+            {
+                world.ReturnAllDesktopFriends();
+                careFeedback = "All desktop friends went back to World.";
+            }
+            catch (IOException) { careFeedback = "Couldn’t send the friends back to World."; }
+            catch (UnauthorizedAccessException) { careFeedback = "Couldn’t send the friends back to World."; }
         }
 
         internal bool Feed(string berry)
@@ -432,7 +458,7 @@ namespace ShinxWidget
                 if (job != null && !impactSent)
                 {
                     if (!job.IsSame(candidate)) Return(now);
-                    else if (TargetMoved(job))
+                    else if (TargetMoved(job, now))
                     {
                         handled = false;
                         Return(now);
@@ -441,14 +467,18 @@ namespace ShinxWidget
                 if ((stage == Stage.Resting || stage == Stage.Wandering) && candidate != null && !handled && !fetch.InProgress &&
                     now - candidateSince >= (candidate.Demo ? 1.0 : Settings.DelaySeconds))
                 {
-                    handled = true;
-                    Approach(candidate, now);
+                    BrowserTabLocation location = default(BrowserTabLocation);
+                    if (candidate.Tab == null || tabLocator.TryLocate(candidate.Tab, now, out location))
+                    {
+                        handled = true;
+                        Approach(candidate, now, location);
+                    }
                 }
             }
 
             if (chase.Active && chase.Remaining(now) == 0)
             {
-                if (job.IsSame(FindTarget()) && !TargetMoved(job))
+                if (job.IsSame(FindTarget()) && !TargetMoved(job, now))
                 {
                     chase.Finish(job.Demo ? "Test window saved!" : (job.Tab != null ? "Tab saved!" : "App saved!"), now);
                     if (!job.Demo) lastFocusResult = job.Name + " stayed open.";
@@ -496,8 +526,8 @@ namespace ShinxWidget
                     {
                         stage = Stage.Tapping;
                         stageSince = now;
-                        pet.Face(button - destination);
-                        pet.Aim(button, job.Tab != null);
+                        if (button.HasValue) pet.Face(button.Value - destination);
+                        pet.Aim(button);
                         pet.SetPose(PetPose.Tap);
                     }
                 }
@@ -512,7 +542,7 @@ namespace ShinxWidget
                 {
                     Return(now);
                 }
-                else if (TargetMoved(job))
+                else if (TargetMoved(job, now))
                 {
                     handled = false;
                     Return(now);
@@ -520,12 +550,12 @@ namespace ShinxWidget
                 else
                 {
                     impactSent = true;
-                    chase.Finish("Shinx reached the X", now);
+                    chase.Finish(job.Tab == null || aimsAtTabClose ? "Shinx reached the X" :
+                        button.HasValue ? "Shinx reached the tab" : "Shinx caught the tab", now);
                     pet.Impact();
                     if (job.Tab != null)
                     {
-                        bridge.RequestClose(job.Tab);
-                        lastFocusResult = "Asked the browser to close " + job.Name + ".";
+                        CloseTab(job);
                     }
                     else
                     {
@@ -616,7 +646,7 @@ namespace ShinxWidget
                 usage.RecordHook(update);
                 replyReady |= codex.Receive(update, now);
             }
-            replyReady |= codex.CheckCompletions(now);
+            replyReady |= codex.CheckCompletions(now, Settings.ShowCodex);
 
             ChatGptUpdate webUpdate;
             bool webReady = false;
@@ -630,31 +660,42 @@ namespace ShinxWidget
             codex.AddBubbles(bubbles, now, Settings.ShowCodex, WeeklyStatus);
             if (Settings.ShowCodex && Settings.ShowChatGpt) chatGpt.AddBubbles(bubbles, now);
             double previewAge = now - previewSince;
-            if (bubbles.Count == 0 && previewAge < 10)
+            bool previewReady = false;
+            double lastPreviewReply = Settings.ShowChatGpt ? ChatGptPreviewSeconds : CodexPreviewSeconds;
+            if (bubbles.Count == 0 && previewAge < lastPreviewReply + ActivityBubble.ReadyNoticeSeconds)
             {
                 bool previewApproval = previewAge >= 2 && previewAge < 4;
-                bubbles.Add(new ActivityBubble { Source = "Codex", Context = "Preview", Started = previewSince,
-                    Status = previewAge < 2 ? "Thinking…" :
-                        (previewApproval ? "Waiting for approval…" : (previewAge < 5 ? "Editing files…" : "Reply ready!")),
-                    AwaitingApproval = previewApproval,
-                    Progress = previewAge < 5 ? CodexActivity.ElapsedTime(previewAge) + " elapsed" : "0:05 total",
-                    Finished = previewAge < 5 ? (double?)null : previewSince + 5 });
+                if (previewAge < CodexPreviewSeconds + ActivityBubble.ReadyNoticeSeconds)
+                    bubbles.Add(new ActivityBubble { Source = "Codex", Context = "Preview", Started = previewSince,
+                        Status = previewAge < 2 ? "Thinking…" :
+                            (previewApproval ? "Waiting for approval…" : (previewAge < CodexPreviewSeconds ? "Editing files…" : "Reply ready!")),
+                        AwaitingApproval = previewApproval, ReplyReady = previewAge >= CodexPreviewSeconds,
+                        Progress = previewAge < CodexPreviewSeconds ? CodexActivity.ElapsedTime(previewAge) + " elapsed" : "0:05 total",
+                        Finished = previewAge < CodexPreviewSeconds ? (double?)null : previewSince + CodexPreviewSeconds });
                 if (Settings.ShowChatGpt && previewAge >= 1)
                     bubbles.Add(new ActivityBubble { Source = "ChatGPT", Context = "Preview", Started = previewSince + 1,
-                        Status = previewAge < 3.5 ? "Searching the web…" : (previewAge < 7 ? "Writing a reply…" : "Reply ready!"),
-                        Progress = previewAge < 7 ? CodexActivity.ElapsedTime(previewAge - 1) + " elapsed" : "0:06 total",
-                        Finished = previewAge < 7 ? (double?)null : previewSince + 7 });
-                if (previewAge >= 5 && !previewCelebrated)
+                        Status = previewAge < 3.5 ? "Searching the web…" : (previewAge < ChatGptPreviewSeconds ? "Writing a reply…" : "Reply ready!"),
+                        ReplyReady = previewAge >= ChatGptPreviewSeconds,
+                        Progress = previewAge < ChatGptPreviewSeconds ? CodexActivity.ElapsedTime(previewAge - 1) + " elapsed" : "0:06 total",
+                        Finished = previewAge < ChatGptPreviewSeconds ? (double?)null : previewSince + ChatGptPreviewSeconds });
+                if (previewAge >= CodexPreviewSeconds && !previewCelebrated)
                 {
                     previewCelebrated = true;
-                    Celebrate(now);
+                    previewReady = true;
+                }
+                if (Settings.ShowChatGpt && previewAge >= ChatGptPreviewSeconds && !webPreviewCelebrated)
+                {
+                    webPreviewCelebrated = true;
+                    previewReady = true;
                 }
             }
-            if (Settings.ShowCodex && (replyReady || (Settings.ShowChatGpt && webReady))) Celebrate(now);
+            if (previewReady || (Settings.ShowCodex && (replyReady || (Settings.ShowChatGpt && webReady))))
+                replyCelebrationDeadline = now + ActivityBubble.ReadyNoticeSeconds - PetWindow.ReplyCelebrationDuration;
             if (Previewing && stage == Stage.Wandering && !manualStroll)
             {
                 stage = Stage.Resting;
             }
+            TryCelebrateReply(now);
             var ordered = bubbles.OrderBy(bubble => bubble.Started).ThenBy(bubble => bubble.Source, StringComparer.Ordinal)
                 .ThenBy(bubble => bubble.Key, StringComparer.Ordinal).ToArray();
             int working = ordered.Count(bubble => !bubble.Finished.HasValue);
@@ -665,12 +706,25 @@ namespace ShinxWidget
             pet.ShowActivity(ordered, Settings.CodexProgress);
         }
 
-        private void Celebrate(double now)
+        private bool OpenChat(string source, string key)
         {
-            if (!Settings.Celebrate || Settings.Mode == PetMode.Sleep || stage != Stage.Resting || pet.Busy ||
+            if (source == "Codex") return codex.OpenChat(key);
+            return source == "ChatGPT" && chatGpt.OpenChat(key, bridge);
+        }
+
+        private void TryCelebrateReply(double now)
+        {
+            if (now > replyCelebrationDeadline || !Settings.Celebrate || Settings.Mode == PetMode.Sleep ||
+                now < celebrateUntil || pet.Busy ||
                 now < playUntil || now < careUntil || care.IsNapping || fetch.InProgress)
                 return;
-            StartHop(now);
+            if (stage == Stage.Wandering && !manualStroll) stage = Stage.Resting;
+            if (stage != Stage.Resting) return;
+            replyCelebrationDeadline = Double.NegativeInfinity;
+            celebrateUntil = now + PetWindow.ReplyCelebrationDuration;
+            nextRoutine = Math.Max(nextRoutine, celebrateUntil + 2);
+            ambientHop = Double.PositiveInfinity;
+            pet.CelebrateReply();
         }
 
         private void StartHop(double now)
@@ -771,21 +825,29 @@ namespace ShinxWidget
             WalkTo(Stage.Wandering, destination, now);
         }
 
-        private bool TargetMoved(Target target)
+        private bool TargetMoved(Target target, double now)
         {
             WindowsApi.Rectangle current;
-            return !WindowsApi.TryBounds(target.Window.Handle, out current) ||
+            if (!WindowsApi.TryBounds(target.Window.Handle, out current) ||
                 current.Left != jobBounds.Left || current.Top != jobBounds.Top ||
-                current.Right != jobBounds.Right || current.Bottom != jobBounds.Bottom;
+                current.Right != jobBounds.Right || current.Bottom != jobBounds.Bottom) return true;
+            BrowserTabLocation location;
+            if (target.Tab == null || !tabLocator.TryLocate(target.Tab, now, out location)) return false;
+            return aimsAtTabClose != location.HasCloseButton || button.HasValue != location.Point.HasValue ||
+                (button.HasValue && (button.Value - location.Point.Value).Length > 3 * WindowsApi.DpiScale(target.Window.Handle));
         }
 
-        private void Approach(Target target, double now)
+        private void Approach(Target target, double now, BrowserTabLocation location)
         {
             if (!WindowsApi.TryBounds(target.Window.Handle, out jobBounds)) return;
+            if (target.Tab != null && !location.Point.HasValue && !Settings.TabChase)
+            {
+                CloseTab(target);
+                return;
+            }
             double scale = WindowsApi.DpiScale(target.Window.Handle);
-            button = target.Tab == null ? WindowsApi.ClosePoint(target.Window.Handle, jobBounds) :
-                new Point(jobBounds.Left + Math.Min(78 * scale, jobBounds.Width / 2.0),
-                    jobBounds.Top + Math.Min(25 * scale, jobBounds.Height / 2.0));
+            button = target.Tab == null ? WindowsApi.ClosePoint(target.Window.Handle, jobBounds) : location.Point;
+            aimsAtTabClose = target.Tab != null && location.HasCloseButton;
             home = pet.Center;
             job = target;
             impactSent = false;
@@ -796,8 +858,20 @@ namespace ShinxWidget
             celebrateUntil = 0;
             pet.CancelCelebration();
             pet.PlayCry(Settings.Sound);
-            double side = target.Tab != null && home.X > button.X ? 1 : -1;
-            closePosition = button + new Vector(side * 34 * scale, 3 * scale);
+            closePosition = home;
+            if (button.HasValue)
+            {
+                Point point = button.Value;
+                double side = target.Tab != null && home.X > point.X ? 1 : -1;
+                closePosition = point + new Vector(side * 34 * scale, 3 * scale);
+                if (target.Tab != null)
+                {
+                    var work = WindowsApi.WorkArea(point);
+                    if (closePosition.X > work.Right - 34 * scale || closePosition.X < work.Left + 34 * scale)
+                        closePosition.X = point.X - side * 34 * scale;
+                    closePosition = KeepOnScreen(closePosition, work, scale);
+                }
+            }
             WalkTo(Stage.Approaching, closePosition, now);
             if (target.Practice || (!target.Demo && Settings.TabChase))
             {
@@ -807,13 +881,19 @@ namespace ShinxWidget
             }
         }
 
+        private void CloseTab(Target target)
+        {
+            bridge.RequestClose(target.Tab);
+            lastFocusResult = "Asked the browser to close " + target.Name + ".";
+        }
+
         private void Return(double now)
         {
             chase.Finish("Chase cancelled", now);
             route.Clear();
             detour = null;
             job = null;
-            pet.Aim(null, false);
+            pet.Aim(null);
             WalkTo(Stage.Returning, home, now);
         }
 
@@ -869,7 +949,7 @@ namespace ShinxWidget
                 delay = 1.24;
             }
             plannedArrival = Math.Max(plannedArrival, now + 0.45) + delay;
-            pet.Aim(null, false);
+            pet.Aim(null);
             if (detour == null && stage != Stage.Snacking) ContinueChase(now);
         }
 
@@ -891,6 +971,7 @@ namespace ShinxWidget
             pet.Interaction -= PetInteraction;
             pet.Repositioned -= PetRepositioned;
             pet.CareRequested -= CareForPet;
+            pet.ChatRequested -= OpenChat;
             world.Changed -= SyncCompanions;
             foreach (var companion in companions.Values)
                 if (!companion.Ended) companion.Close();

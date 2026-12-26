@@ -161,6 +161,8 @@ namespace ShinxWidget
     {
         internal const double SpriteScale = 2.6;
         internal const double HopDuration = 0.72;
+        private const double ReplyCelebrationCycle = 2.4;
+        internal const double ReplyCelebrationDuration = 2 * ReplyCelebrationCycle;
         private const double IdleCycle = 4.6;
         private readonly PetDrawing drawing;
         private readonly CareMenu careMenu;
@@ -174,12 +176,12 @@ namespace ShinxWidget
         private bool pressed, dragged;
         private int direction;
         private double poseSince, petSince = -10, rippleSince = -10, celebrationSince = -10;
+        private double replyCelebrationSince = -10;
         private double berrySince = -10;
         private BitmapSource snack;
         private PetPose pose;
         private PetMode mode;
         private Point? tapPoint;
-        private bool tabTarget;
         private ActivityOverlay activityOverlay;
         private ActivityBubble[] activity = new ActivityBubble[0];
         private bool showActivityProgress;
@@ -192,6 +194,7 @@ namespace ShinxWidget
         internal event Action StrollRequested;
         internal event Action<CareAction> CareRequested;
         internal event Action WorldRequested;
+        internal event Func<string, string, bool> ChatRequested;
         internal bool Busy { get { return pressed || (ContextMenu != null && ContextMenu.IsOpen); } }
         internal double TapImpact { get { return tap.Impact; } }
         internal PetPose Pose { get { return pose; } }
@@ -203,7 +206,7 @@ namespace ShinxWidget
             {
                 if (mode == value) return;
                 mode = value;
-                if (mode == PetMode.FollowMouse) careMenu.HideImmediately();
+                careMenu.SetAvailability(pose == PetPose.Sleep, mode == PetMode.FollowMouse);
             }
         }
         internal bool CareMenuOpen { get { return careMenu.IsOpen; } }
@@ -342,6 +345,7 @@ namespace ShinxWidget
             if (pose == next) return;
             pose = next;
             poseSince = clock.Elapsed.TotalSeconds;
+            careMenu.SetAvailability(pose == PetPose.Sleep, mode == PetMode.FollowMouse);
         }
 
         internal void PlayCry(bool sound)
@@ -349,10 +353,9 @@ namespace ShinxWidget
             if (sound) cry.Play();
         }
 
-        internal void Aim(Point? point, bool browser)
+        internal void Aim(Point? point)
         {
             tapPoint = point;
-            tabTarget = browser;
         }
 
         internal void Impact()
@@ -371,6 +374,11 @@ namespace ShinxWidget
             celebrationSince = clock.Elapsed.TotalSeconds;
         }
 
+        internal void CelebrateReply()
+        {
+            replyCelebrationSince = clock.Elapsed.TotalSeconds;
+        }
+
         internal void OfferBerry(BitmapSource image)
         {
             snack = image;
@@ -379,7 +387,12 @@ namespace ShinxWidget
 
         internal void CancelCelebration()
         {
-            celebrationSince = -10;
+            celebrationSince = replyCelebrationSince = -10;
+        }
+
+        private static double ReplyCelebrationPhase(double elapsed)
+        {
+            return elapsed < ReplyCelebrationDuration ? elapsed % ReplyCelebrationCycle : -1;
         }
 
         internal void UpdateDrawing()
@@ -409,7 +422,10 @@ namespace ShinxWidget
             if (pose == PetPose.Run) age *= 1.35;
             SpriteFrame frame;
             double breath = 0;
-            if (!PixelArt && (pose == PetPose.Idle || pose == PetPose.Rest || pose == PetPose.Sleep))
+            double replyPhase = ReplyCelebrationPhase(now - replyCelebrationSince);
+            if (PixelArt && replyPhase >= 0 && replyPhase < 1.95 && (pose == PetPose.Idle || pose == PetPose.Rest))
+                frame = play.At(0, replyPhase * play.Duration / 1.62, false);
+            else if (!PixelArt && (pose == PetPose.Idle || pose == PetPose.Rest || pose == PetPose.Sleep))
             {
                 frame = pose == PetPose.Sleep ? sleepArt : (pose == PetPose.Rest ? restArt : awakeArt);
                 if (pose == PetPose.Sleep) breath = Math.Round(Math.Sin(age * 2 * Math.PI / 4) * 4) / 4;
@@ -425,7 +441,7 @@ namespace ShinxWidget
             Point center = Center;
             var work = WindowsApi.WorkArea(center);
             double scale = Scale;
-            if (mode != PetMode.FollowMouse)
+            if (mode != PetMode.FollowMouse || pose == PetPose.Sleep)
             {
                 var bounds = new Rect((drawing.ActualWidth - frame.Width) / 2, (drawing.ActualHeight - frame.Height) / 2 + frame.OffsetY,
                     frame.Width, frame.Height);
@@ -433,10 +449,11 @@ namespace ShinxWidget
                 careMenu.Update(drawing.PointFromScreen(WindowsApi.Cursor()), bounds,
                     !Busy && !tapPoint.HasValue && center.Y + 100 * scale <= work.Bottom, now);
             }
-            if (activityOverlay == null && bubbles.Length > 0) activityOverlay = new ActivityOverlay(this);
+            if (activityOverlay == null && bubbles.Length > 0)
+                activityOverlay = new ActivityOverlay(this, (source, key) => ChatRequested != null && ChatRequested(source, key));
             if (activityOverlay != null) activityOverlay.Update(bubbles, showActivityProgress, center, work, scale, careMenu.IsOpen);
             drawing.Update(frame, PixelArt, now - petSince, now - rippleSince,
-                now - celebrationSince, local, tabTarget, breath, mode == PetMode.Rest,
+                now - celebrationSince, replyPhase, local, breath, mode == PetMode.Rest,
                 snack, now - berrySince, pose == PetPose.Play ? now - poseSince : -1);
         }
 
@@ -508,30 +525,34 @@ namespace ShinxWidget
         {
             private static readonly Brush Pink = new SolidColorBrush(Color.FromRgb(255, 114, 146));
             private static readonly Brush Gold = new SolidColorBrush(Color.FromRgb(255, 218, 104));
+            private static readonly Brush Sky = new SolidColorBrush(Color.FromRgb(144, 229, 255));
             private static readonly Brush Dark = new SolidColorBrush(Color.FromRgb(26, 37, 65));
             private static readonly Geometry Heart = Geometry.Parse("M0,3 C0,0 4,-1 6,2 C8,-1 12,0 12,3 C12,6 8,9 6,11 C4,9 0,6 0,3 Z");
+            private static readonly Geometry Star = Geometry.Parse("M0,-5 L1.3,-1.3 5,0 1.3,1.3 0,5 -1.3,1.3 -5,0 -1.3,-1.3 Z");
             private static readonly Geometry Shackle = Geometry.Parse("M6,8 V6 A2.5,2.5 0 0 1 11,6 V8");
             private static readonly Brush LockBadge = new SolidColorBrush(Color.FromArgb(226, 21, 31, 49));
             private static readonly Pen LockOutline = new Pen(Brushes.White, 1);
             private SpriteFrame frame;
             private double petAge, rippleAge, celebrationAge, breath, berryAge, playAge;
+            private double replyPhase = -1;
             private BitmapSource berry;
             private Point? point;
-            private bool browser, pixelArt, stayInPlace;
+            private bool pixelArt, stayInPlace;
 
             internal PetDrawing()
             {
                 RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.HighQuality);
             }
 
-            internal void Update(SpriteFrame nextFrame, bool pixelated, double pet, double ripple, double celebration,
-                Point? target, bool tab, double breathe, bool locked,
+            internal void Update(SpriteFrame nextFrame, bool pixelated, double pet, double ripple, double celebration, double reply,
+                Point? target, double breathe, bool locked,
                 BitmapSource treat, double tossed, double playing)
             {
                 bool animating = pet < 0.8 || petAge < 0.8 || ripple < 0.35 || rippleAge < 0.35 ||
-                    celebration < HopDuration || celebrationAge < HopDuration || tossed < 0.94 || berryAge < 0.94 ||
+                    celebration < HopDuration || celebrationAge < HopDuration ||
+                    reply >= 0 || replyPhase >= 0 || tossed < 0.94 || berryAge < 0.94 ||
                     playing >= 0 || playAge >= 0;
-                if (frame == nextFrame && point == target && browser == tab && pixelArt == pixelated &&
+                if (frame == nextFrame && point == target && pixelArt == pixelated &&
                     breath == breathe && stayInPlace == locked && !animating) return;
                 if (pixelArt != pixelated)
                     RenderOptions.SetBitmapScalingMode(this, pixelated ? BitmapScalingMode.NearestNeighbor : BitmapScalingMode.HighQuality);
@@ -540,8 +561,8 @@ namespace ShinxWidget
                 petAge = pet;
                 rippleAge = ripple;
                 celebrationAge = celebration;
+                replyPhase = reply;
                 point = target;
-                browser = tab;
                 breath = breathe;
                 berry = treat;
                 berryAge = tossed;
@@ -556,19 +577,13 @@ namespace ShinxWidget
                 double x = ActualWidth / 2, y = ActualHeight / 2;
                 double bounce = celebrationAge < HopDuration ? Math.Abs(Math.Sin(2 * Math.PI * celebrationAge / HopDuration)) * 7 : 0;
                 if (playAge >= 0) bounce += Math.Pow(Math.Max(0, Math.Sin(playAge * 5.7)), 2) * 8;
+                if (replyPhase >= 0)
+                    bounce += ReplyHop(replyPhase, 0.10, 0.43, 12) + ReplyHop(replyPhase, 0.63, 0.45, 16) +
+                        ReplyHop(replyPhase, 1.20, 0.66, 22);
                 double width = frame.Width, height = frame.Height;
-                if (browser && point.HasValue)
-                {
-                    Point center = point.Value;
-                    context.DrawEllipse(Dark, new Pen(Gold, 1.5), center, 10, 10);
-                    var edge = new Vector(3.3, 3.3);
-                    var other = new Vector(3.3, -3.3);
-                    var pen = new Pen(Brushes.White, 1.5);
-                    context.DrawLine(pen, center - edge, center + edge);
-                    context.DrawLine(pen, center - other, center + other);
-                }
                 context.DrawImage(pixelArt ? frame.Original : frame.Smooth,
                     new Rect(x - width / 2, y - height / 2 + frame.OffsetY - bounce - breath, width, height + breath));
+                if (replyPhase >= 0) DrawReplySparkles(context, x, y);
                 if (stayInPlace)
                 {
                     context.PushTransform(new TranslateTransform(x + 25, y + 6 - bounce));
@@ -623,6 +638,36 @@ namespace ShinxWidget
                     context.PushOpacity(1 - rippleAge / 0.35);
                     double radius = 5 + rippleAge * 38;
                     context.DrawEllipse(null, new Pen(Gold, 2.5), point.Value, radius, radius);
+                    context.Pop();
+                }
+            }
+
+            private static double ReplyHop(double time, double start, double duration, double height)
+            {
+                double progress = (time - start) / duration;
+                return progress > 0 && progress < 1 ? 4 * height * progress * (1 - progress) : 0;
+            }
+
+            private void DrawReplySparkles(DrawingContext context, double x, double y)
+            {
+                const double floatTime = 1.05;
+                for (int burst = 0; burst < 3; burst++)
+                {
+                    double age = replyPhase - (0.16 + burst * 0.55);
+                    if (age <= 0 || age >= floatTime) continue;
+                    double progress = age / floatTime;
+                    double opacity = Math.Min(1, progress * 10) * (1 - progress);
+                    context.PushOpacity(opacity);
+                    for (int i = 0; i < 4; i++)
+                    {
+                        int side = i % 2 == 0 ? -1 : 1;
+                        double distance = 27 + (i / 2) * 12 + progress * 22;
+                        context.PushTransform(new TranslateTransform(x + side * distance, y - 7 - (i / 2) * 14 - progress * 24));
+                        context.PushTransform(new ScaleTransform(i < 2 ? 1 : 0.65, i < 2 ? 1 : 0.65));
+                        context.DrawGeometry((i + burst) % 2 == 0 ? Gold : Sky, null, Star);
+                        context.Pop();
+                        context.Pop();
+                    }
                     context.Pop();
                 }
             }

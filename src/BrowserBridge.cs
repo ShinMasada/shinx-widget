@@ -29,6 +29,8 @@ namespace ShinxWidget
 
     internal sealed class BrowserBridge : IDisposable
     {
+        private enum ChatOpening { Approval, AnyReply }
+
         internal const string Origin = "chrome-extension://hdpimkpaokigjenhepcnhacofoaphfab/";
         internal static readonly string PipeName = "ShinxWidget.Focus." +
             WindowsIdentity.GetCurrent().User.Value + "." + Process.GetCurrentProcess().SessionId;
@@ -43,6 +45,8 @@ namespace ShinxWidget
         internal readonly ConcurrentQueue<ChatGptUpdate> ChatGptUpdates = new ConcurrentQueue<ChatGptUpdate>();
         private readonly ConcurrentDictionary<NamedPipeServerStream, int> chatGptConnections =
             new ConcurrentDictionary<NamedPipeServerStream, int>();
+        private readonly ConcurrentDictionary<NamedPipeServerStream, ChatOpening> chatOpenModes =
+            new ConcurrentDictionary<NamedPipeServerStream, ChatOpening>();
         internal bool ChatGptConnected { get { return !chatGptConnections.IsEmpty; } }
         internal int? ChatGptPageCount
         {
@@ -103,6 +107,31 @@ namespace ShinxWidget
             });
         }
 
+        internal bool OpenChatGpt(object connection, Guid reply)
+        {
+            var stream = connection as NamedPipeServerStream;
+            string browser;
+            ChatOpening mode;
+            if (stream == null || !chatOpenModes.TryGetValue(stream, out mode) || !browsers.TryGetValue(stream, out browser))
+                return false;
+            var processes = WindowsApi.TopLevelWindows().Select(window => window.ProcessId).Distinct()
+                .Where(id => String.Equals(browser, WindowsApi.ProcessName(id), StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+            if (processes.Length == 1) WindowsApi.AllowSetForegroundWindow(processes[0]);
+            Task.Run(delegate
+            {
+                var message = new JavaScriptSerializer().Serialize(new
+                {
+                    type = mode == ChatOpening.AnyReply ? "open-chat" : "open-approval",
+                    id = reply.ToString("D")
+                });
+                try { WriteFrame(stream, Utf8.GetBytes(message)); }
+                catch (IOException) { }
+                catch (ObjectDisposedException) { }
+                catch (InvalidOperationException) { }
+            });
+            return true;
+        }
+
         private void Listen()
         {
             var user = WindowsIdentity.GetCurrent().User;
@@ -147,6 +176,8 @@ namespace ShinxWidget
                     var codex = CodexUpdate.FromPipe(data);
                     if (codex != null)
                     {
+                        if (codex.Phase == "started" || codex.Phase == "permission")
+                            codex.Foreground = WindowsApi.Foreground();
                         CodexUpdates.Enqueue(codex);
                         return;
                     }
@@ -155,7 +186,13 @@ namespace ShinxWidget
                     if (type == "chatgpt")
                     {
                         var update = ChatGptUpdate.FromPipe(data, stream);
-                        if (update != null && chatGptConnections.ContainsKey(stream)) ChatGptUpdates.Enqueue(update);
+                        if (update != null && chatGptConnections.ContainsKey(stream))
+                        {
+                            ChatOpening mode;
+                            update.CanOpenChat = chatOpenModes.TryGetValue(stream, out mode) &&
+                                (mode == ChatOpening.AnyReply || update.Phase == "approval");
+                            ChatGptUpdates.Enqueue(update);
+                        }
                         continue;
                     }
                     if (type == "chatgpt-pages")
@@ -179,10 +216,16 @@ namespace ShinxWidget
                         }
                         if (Equals(role, "hello"))
                         {
-                            object supportsChatGpt;
+                            object supportsChatGpt, supportsOpening, supportsApproval;
                             if (data.TryGetValue("chatgpt", out supportsChatGpt) && Equals(supportsChatGpt, true) &&
                                 chatGptConnections.TryAdd(stream, -1))
+                            {
+                                if (data.TryGetValue("openChat", out supportsOpening) && Equals(supportsOpening, true))
+                                    chatOpenModes.TryAdd(stream, ChatOpening.AnyReply);
+                                else if (data.TryGetValue("openApproval", out supportsApproval) && Equals(supportsApproval, true))
+                                    chatOpenModes.TryAdd(stream, ChatOpening.Approval);
                                 WriteFrame(stream, Utf8.GetBytes("{\"type\":\"chatgpt-supported\",\"pageStatus\":true}"));
+                            }
                             continue;
                         }
                     }
@@ -207,6 +250,8 @@ namespace ShinxWidget
                 string name;
                 browsers.TryRemove(stream, out name);
                 inactiveReasons.TryRemove(stream, out name);
+                ChatOpening removedMode;
+                chatOpenModes.TryRemove(stream, out removedMode);
                 int removedConnection;
                 if (chatGptConnections.TryRemove(stream, out removedConnection))
                     ChatGptUpdates.Enqueue(new ChatGptUpdate { Connection = stream });
