@@ -218,6 +218,8 @@
                     <CheckBox x:Name="Celebrate" Content="Celebrate when a reply is ready" Foreground="#EBF1FC" Margin="0,10,0,0" />
                     <CheckBox x:Name="WeeklyUsage" Content="Show weekly Codex usage while working" Foreground="#EBF1FC" Margin="0,10,0,0" />
                     <CheckBox x:Name="CodexProgress" Content="Show elapsed time and completed plan steps" Foreground="#EBF1FC" Margin="0,10,0,0" />
+                    <CheckBox x:Name="CodexAutoApprove" Content="Auto-approve Codex requests in VS Code" Foreground="#EBF1FC" Margin="0,16,0,0" />
+                    <TextBlock Style="{StaticResource Hint}" Text="Approves new requests handled by Shinx’s trusted Codex hook. The setting stays on until you turn it off, even if you close the widget." Margin="0,5,0,0" />
                     <TextBlock Style="{StaticResource Hint}" Text="After installing, reload VS Code, review and trust the Shinx hooks in Codex, then start a local chat." Margin="0,17,0,0" />
                     <TextBlock x:Name="CodexFeedback" Style="{StaticResource Hint}" Margin="0,10,0,0" AutomationProperties.LiveSetting="Polite" />
                     <Button x:Name="DisconnectCodex" Content="Remove Shinx hooks" HorizontalAlignment="Left" Margin="0,16,0,0" />

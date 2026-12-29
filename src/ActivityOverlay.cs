@@ -14,13 +14,13 @@ namespace ShinxWidget
         private const double WidthPerBubble = 185, Gap = 6, ScreenMargin = 8;
         private readonly PetWindow owner;
         private readonly OverlayLayer passive;
-        private readonly Func<string, string, bool> openChat;
+        private readonly Func<string, string, bool> toggleChat;
         private OverlayLayer interactiveLayer;
 
-        internal ActivityOverlay(PetWindow owner, Func<string, string, bool> openChat)
+        internal ActivityOverlay(PetWindow owner, Func<string, string, bool> toggleChat)
         {
             this.owner = owner;
-            this.openChat = openChat;
+            this.toggleChat = toggleChat;
             passive = new OverlayLayer(owner, null);
         }
 
@@ -57,7 +57,7 @@ namespace ShinxWidget
             next.Bottom = next.Top + (int)Math.Ceiling(height);
             passive.Place(cards, cardBounds, next);
             if (interactiveLayer == null && cards.Any(card => card.CanOpenChat))
-                interactiveLayer = new OverlayLayer(owner, openChat);
+                interactiveLayer = new OverlayLayer(owner, toggleChat);
             if (interactiveLayer != null) interactiveLayer.Place(cards, cardBounds, next);
         }
 
@@ -131,15 +131,16 @@ namespace ShinxWidget
 
         private sealed class OverlayLayer : Window
         {
+            private const string ChatHint = "Show or minimize this chat window";
             private readonly BubbleDrawing drawing;
             private readonly bool interactive;
             private IntPtr handle;
             private WindowsApi.Rectangle bounds;
             private Display pressed;
 
-            internal OverlayLayer(PetWindow owner, Func<string, string, bool> openChat)
+            internal OverlayLayer(PetWindow owner, Func<string, string, bool> toggleChat)
             {
-                interactive = openChat != null;
+                interactive = toggleChat != null;
                 drawing = new BubbleDrawing(interactive);
                 Owner = owner;
                 Width = Height = 1;
@@ -162,11 +163,11 @@ namespace ShinxWidget
                 DpiChanged += delegate { bounds = default(WindowsApi.Rectangle); };
                 if (!interactive) return;
                 drawing.Cursor = Cursors.Hand;
-                drawing.ToolTip = "Open this chat";
+                drawing.ToolTip = ChatHint;
                 drawing.MouseLeftButtonDown += delegate(object sender, MouseButtonEventArgs e)
                 {
                     if (!drawing.TryGetChat(e.GetPosition(drawing), out pressed)) return;
-                    drawing.ToolTip = "Open this chat";
+                    drawing.ToolTip = ChatHint;
                     drawing.CaptureMouse();
                     e.Handled = true;
                 };
@@ -179,7 +180,7 @@ namespace ShinxWidget
                     if (original.Key == null || !drawing.TryGetChat(e.GetPosition(drawing), out card) ||
                         original.Source != card.Source || original.Key != card.Key) return;
                     e.Handled = true;
-                    if (!openChat(card.Source, card.Key)) drawing.ToolTip = "Shinx couldn’t locate this chat.";
+                    if (!toggleChat(card.Source, card.Key)) drawing.ToolTip = "Shinx couldn’t locate this chat.";
                 };
             }
 

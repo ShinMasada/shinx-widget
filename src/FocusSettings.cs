@@ -32,6 +32,7 @@ namespace ShinxWidget
         public bool Sound { get; set; }
         public string Behavior { get; set; }
         public bool ShowCodex { get; set; }
+        public bool CodexAutoApprove { get; set; }
         public bool ShowChatGpt { get; set; }
         public bool Celebrate { get; set; }
         public bool ClassicArt { get; set; }

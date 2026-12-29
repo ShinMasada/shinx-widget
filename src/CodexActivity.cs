@@ -20,7 +20,8 @@ namespace ShinxWidget
             internal long Sequence, PromptTime;
             internal int PlanDone, PlanTotal;
             internal string Session, Id, Transcript, Project;
-            internal NativeWindow ChatWindow;
+            internal bool StartedLate, ObservedInLog;
+            internal NativeWindow ChatWindow, ShownWindow;
             internal Task<TranscriptProgress> TranscriptCheck;
             internal readonly Dictionary<string, string> Tools = new Dictionary<string, string>();
             internal readonly Dictionary<string, long> PendingApprovals = new Dictionary<string, long>();
@@ -39,7 +40,7 @@ namespace ShinxWidget
         private sealed class Notice
         {
             internal ActivityBubble Bubble;
-            internal NativeWindow Window;
+            internal NativeWindow Window, ShownWindow;
         }
 
         private readonly Dictionary<string, Turn> turns = new Dictionary<string, Turn>();
@@ -48,7 +49,7 @@ namespace ShinxWidget
         private long nextSequence;
         private readonly List<Notice> notices = new List<Notice>();
         private readonly CodexTranscriptActivity transcripts = new CodexTranscriptActivity();
-        private Task<CodexTranscriptActivity.ActiveTurn[]> discovery;
+        private Task<CodexTranscriptActivity.TurnEvent[]> discovery;
         private double nextDiscovery;
         private bool discover;
         internal bool Connected { get; private set; }
@@ -101,10 +102,11 @@ namespace ShinxWidget
                 return Matches(turn, id) && End(turn, update.Phase, now);
             }
 
-            if (update.Phase == "started" && !Matches(turn, id))
+            if ((update.Phase == "started" && !Matches(turn, id)) || (turn == null && id != null))
             {
                 if (turn != null) Close(turn);
-                turn = new Turn { Session = update.Session, Started = now, Sequence = ++nextSequence,
+                turn = new Turn { Session = update.Session, Id = id, Started = now, Sequence = ++nextSequence,
+                    StartedLate = update.Phase != "started",
                     PromptTime = update.HookTime ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() };
                 turns.Add(update.Session, turn);
             }
@@ -123,7 +125,7 @@ namespace ShinxWidget
             }
             if (update.Transcript != null) turn.Transcript = update.Transcript;
             if (update.Project != null) turn.Project = update.Project;
-            if ((update.Phase == "started" || update.Phase == "permission") &&
+            if ((update.Phase == "started" || update.Phase == "permission" || turn.StartedLate) &&
                 (turn.ChatWindow.Handle == IntPtr.Zero ||
                  !turn.ChatWindow.IsSame(WindowsApi.Identify(turn.ChatWindow.Handle))))
             {
@@ -205,15 +207,14 @@ namespace ShinxWidget
             var bubble = new ActivityBubble { Key = turn.Sequence.ToString(), Source = "Codex", Context = turn.Project,
                 Started = turn.Started, Finished = now, ReplyReady = phase == "ready", CanOpenChat = true,
                 Status = phase == "ready" ? "Reply ready!" : (phase == "ended" ? "Turn ended" : "Interrupted"),
-                Progress = ElapsedTime(now - turn.Started) + " total" };
-            notices.Add(new Notice { Bubble = bubble, Window = turn.ChatWindow });
+                Progress = ElapsedTime(now - turn.Started) + (turn.StartedLate ? " tracked" : " total") };
+            notices.Add(new Notice { Bubble = bubble, Window = turn.ChatWindow, ShownWindow = turn.ShownWindow });
             return phase == "ready";
         }
 
         internal bool CheckCompletions(double now, bool watchTranscripts)
         {
-            if (discover && watchTranscripts) DiscoverTurns(now);
-            bool replyReady = false;
+            bool replyReady = discover && watchTranscripts && DiscoverTurns(now);
             foreach (var turn in turns.Values.ToArray())
             {
                 if (turn.TranscriptCheck != null && turn.TranscriptCheck.IsCompleted)
@@ -231,7 +232,8 @@ namespace ShinxWidget
                         foreach (var result in progress.ToolResults) RecordToolResult(turn, result.Key, result.Value);
                     }
                 }
-                if (now - turn.Seen > 1800)
+                double idleLimit = turn.ObservedInLog ? CodexTranscriptActivity.IdleLimit.TotalSeconds : 1800;
+                if (now - turn.Seen > idleLimit)
                 {
                     Close(turn);
                     continue;
@@ -246,8 +248,9 @@ namespace ShinxWidget
             return replyReady;
         }
 
-        private void DiscoverTurns(double now)
+        private bool DiscoverTurns(double now)
         {
+            bool replyReady = false;
             if (discovery != null && discovery.IsCompleted)
             {
                 var scan = discovery;
@@ -255,30 +258,48 @@ namespace ShinxWidget
                 if (scan.Status == TaskStatus.RanToCompletion)
                 {
                     long wallTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                    foreach (var active in scan.Result) ObserveTranscriptTurn(active, now, wallTime);
+                    foreach (var entry in scan.Result)
+                    {
+                        if (entry.Completion == null) ObserveTranscriptTurn(entry, now, wallTime);
+                        else
+                        {
+                            Turn turn;
+                            if (turns.TryGetValue(entry.Session, out turn) && turn.Id == entry.Id)
+                                replyReady |= End(turn, entry.Completion, now);
+                        }
+                    }
                 }
             }
-            if (discovery != null || now < nextDiscovery) return;
-            nextDiscovery = now + 2.5;
-            discovery = Task.Run(() => transcripts.ReadActiveTurns());
+            if (discovery == null && now >= nextDiscovery)
+            {
+                nextDiscovery = now + 2.5;
+                discovery = Task.Run(() => transcripts.ReadTurns());
+            }
+            return replyReady;
         }
 
-        private void ObserveTranscriptTurn(CodexTranscriptActivity.ActiveTurn active, double now, long wallTime)
+        private void ObserveTranscriptTurn(CodexTranscriptActivity.TurnEvent active, double now, long wallTime)
         {
             if (finished.Contains(active.Session + "/" + active.Id)) return;
             Turn current;
             double seen = now - Math.Max(0, wallTime - active.WrittenAt) / 1000.0;
+            double started = now - Math.Max(0, wallTime - active.StartedAt) / 1000.0;
             if (turns.TryGetValue(active.Session, out current))
             {
                 if (current.Id == active.Id || (current.Id == null && Math.Abs(current.PromptTime - active.StartedAt) <= 5000))
                 {
-                    if (current.Id == null)
+                    if (current.Id == null || current.StartedLate || current.PromptTime != active.StartedAt)
                     {
                         current.Id = active.Id;
+                        current.Started = started;
+                        current.StartedLate = false;
+                        current.PromptTime = active.StartedAt;
                         current.TranscriptCheck = null;
                         current.NextCheck = now;
                     }
                     current.Transcript = active.Transcript;
+                    current.Project = current.Project ?? active.Project;
+                    current.ObservedInLog = true;
                     current.Seen = Math.Max(current.Seen, seen);
                     return;
                 }
@@ -287,8 +308,8 @@ namespace ShinxWidget
             }
             Connected = true;
             turns[active.Session] = new Turn { Session = active.Session, Id = active.Id, Sequence = ++nextSequence,
-                Started = now - Math.Max(0, wallTime - active.StartedAt) / 1000.0, PromptTime = active.StartedAt,
-                Seen = seen, Transcript = active.Transcript, Project = active.Project };
+                Started = started, PromptTime = active.StartedAt,
+                Seen = seen, Transcript = active.Transcript, Project = active.Project, ObservedInLog = true };
         }
 
         private static TranscriptProgress ReadProgress(string session, string id, string transcript, long promptTime, bool watchTools)
@@ -369,21 +390,22 @@ namespace ShinxWidget
             foreach (var turn in turns.Values)
             {
                 string elapsed = ElapsedTime(now - turn.Started);
+                string progress = turn.StartedLate ? elapsed + " since detected" : elapsed + " elapsed";
                 bubbles.Add(new ActivityBubble { Key = turn.Sequence.ToString(), Source = "Codex", Context = turn.Project, Started = turn.Started,
                     Status = Status(turn), AwaitingApproval = turn.Waiting, CanOpenChat = true,
                     Usage = turn == current ? usage : null, Progress = turn.PlanTotal > 0
-                        ? turn.PlanDone + "/" + turn.PlanTotal + " steps · " + elapsed : elapsed + " elapsed" });
+                        ? turn.PlanDone + "/" + turn.PlanTotal + " steps · " + (turn.StartedLate ? progress : elapsed) : progress });
             }
         }
 
-        internal bool OpenChat(string key)
+        internal bool ToggleChat(string key)
         {
             long sequence;
             if (!Int64.TryParse(key, out sequence)) return false;
             var turn = turns.Values.FirstOrDefault(item => item.Sequence == sequence);
-            if (turn != null) return CodexChatWindow.Open(turn.ChatWindow, turn.Project);
+            if (turn != null) return CodexChatWindow.Toggle(turn.ChatWindow, turn.Project, ref turn.ShownWindow);
             var notice = notices.FirstOrDefault(item => item.Bubble.Key == key);
-            return notice != null && CodexChatWindow.Open(notice.Window, notice.Bubble.Context);
+            return notice != null && CodexChatWindow.Toggle(notice.Window, notice.Bubble.Context, ref notice.ShownWindow);
         }
 
         internal static string ElapsedTime(double seconds)
@@ -562,6 +584,7 @@ namespace ShinxWidget
     internal static class CodexHooks
     {
         private const string StatusMessage = "Updating Shinx Widget";
+        private const string AllowPermission = "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}";
         private static readonly string[] Events = {
             "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Stop", "Interrupt", "SessionEnd"
         };
@@ -680,6 +703,11 @@ namespace ShinxWidget
                 var update = CodexUpdate.FromHook(json.DeserializeObject(input) as Dictionary<string, object>);
                 if (update != null)
                 {
+                    if (AutoApproves(update))
+                    {
+                        Console.WriteLine(AllowPermission);
+                        return;
+                    }
                     if (update.Phase == "started" || update.Phase == "tool-ended" || update.Phase == "ready" || update.Phase == "ended")
                         update.Weekly = CodexUsage.ReadHookSnapshot(update.Session, update.Transcript);
                     BrowserBridge.SendLocal(json.Serialize(update));
@@ -690,6 +718,20 @@ namespace ShinxWidget
             catch (InvalidOperationException) { }
             catch (TimeoutException) { }
             Console.WriteLine("{}");
+        }
+
+        private static bool AutoApproves(CodexUpdate update)
+        {
+            if (update.Phase != "permission" || !FocusSettings.Load().CodexAutoApprove) return false;
+            try
+            {
+                string path = CodexUsage.FindTranscript(update.Session, update.Transcript);
+                return CodexTranscriptActivity.IsVsCodeSession(path, update.Session);
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            catch (ArgumentException) { return false; }
+            catch (NotSupportedException) { return false; }
         }
     }
 }

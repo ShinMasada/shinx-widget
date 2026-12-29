@@ -135,7 +135,7 @@ namespace ShinxWidget
             pet.Interaction += PetInteraction;
             pet.Repositioned += PetRepositioned;
             pet.CareRequested += CareForPet;
-            pet.ChatRequested += OpenChat;
+            pet.ChatRequested += ToggleChat;
             world.Changed += SyncCompanions;
             SyncCompanions();
             timer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(24) };
@@ -706,10 +706,10 @@ namespace ShinxWidget
             pet.ShowActivity(ordered, Settings.CodexProgress);
         }
 
-        private bool OpenChat(string source, string key)
+        private bool ToggleChat(string source, string key)
         {
-            if (source == "Codex") return codex.OpenChat(key);
-            return source == "ChatGPT" && chatGpt.OpenChat(key, bridge);
+            if (source == "Codex") return codex.ToggleChat(key);
+            return source == "ChatGPT" && chatGpt.ToggleChat(key, bridge);
         }
 
         private void TryCelebrateReply(double now)
@@ -971,7 +971,7 @@ namespace ShinxWidget
             pet.Interaction -= PetInteraction;
             pet.Repositioned -= PetRepositioned;
             pet.CareRequested -= CareForPet;
-            pet.ChatRequested -= OpenChat;
+            pet.ChatRequested -= ToggleChat;
             world.Changed -= SyncCompanions;
             foreach (var companion in companions.Values)
                 if (!companion.Ended) companion.Close();

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101c2a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Shinx">
+  <link rel="apple-touch-icon" href="/icon.png">
+  <title>Shinx</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101c2a; color: #f4f8fc; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; min-height: 100svh; padding: max(22px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) max(22px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left)); display: grid; place-items: center; }
+    main { width: min(100%, 420px); }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+    h1 { margin: 0; font-size: 27px; letter-spacing: -.04em; }
+    #connection { color: #bacbdd; font-size: 13px; }
+    .scene { position: relative; isolation: isolate; min-height: 390px; overflow: hidden; display: grid; grid-template-rows: 1fr 1.35fr; border-radius: 24px; border: 1px solid #395066; background: radial-gradient(ellipse at 52% 62%, #2a4f5e 0%, #1b3145 57%, #172338 100%); }
+    .scene::after { position: absolute; z-index: -1; content: ""; left: -15%; right: -15%; height: 42%; bottom: -26%; border-radius: 50%; background: #304d54; box-shadow: 0 0 65px #52797266; }
+    .bubble-area { display: grid; place-items: end center; padding: 22px 20px 9px; }
+    .bubble { position: relative; background: #f9f8ef; color: #253347; padding: 12px 16px; border-radius: 16px; max-width: 100%; min-width: 156px; box-shadow: 0 6px 20px #07111e48; }
+    .bubble::after { content: ""; position: absolute; left: calc(50% - 7px); bottom: -5px; width: 14px; height: 14px; background: inherit; transform: rotate(45deg); }
+    .bubble small { display: block; color: #536377; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .1em; }
+    #status { margin: 4px 0 0; font-weight: 750; overflow-wrap: anywhere; }
+    #progress { margin: 3px 0 0; color: #4a596a; font-size: 13px; }
+    .bubble[data-tone="ready"] { background: #e0f6ce; }
+    .bubble[data-tone="waiting"] { background: #ffe5ba; }
+    .sprite-area { display: grid; place-items: center; min-height: 170px; padding-bottom: 42px; }
+    #sprite { display: block; object-fit: contain; transform: translateY(var(--lift, 0)); }
+    [hidden] { display: none !important; }
+    #help { margin: 14px 2px 0; line-height: 1.4; color: #c8d6e5; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header><h1>Shinx</h1><span id="connection" aria-live="polite"></span></header>
+    <section class="scene" aria-label="Shinx on your laptop">
+      <div class="bubble-area">
+        <div class="bubble" id="bubble" hidden><small>Codex</small><p id="status"></p><p id="progress"></p></div>
+      </div>
+      <div class="sprite-area"><img id="sprite" alt="Shinx" hidden></div>
+    </section>
+    <p id="help" hidden></p>
+  </main>
+  <script>
+    const connection = document.getElementById("connection");
+    const sprite = document.getElementById("sprite");
+    const bubble = document.getElementById("bubble");
+    const statusText = document.getElementById("status");
+    const progress = document.getElementById("progress");
+    const help = document.getElementById("help");
+    let token = location.hash.slice(1);
+    try {
+      if (/^[a-f0-9]{32}$/.test(token)) localStorage.setItem("shinx-pairing", token);
+      else token = localStorage.getItem("shinx-pairing") || "";
+    } catch {}
+    let timer;
+    let pending;
+    let etag = "";
+    let lastSprite;
+    function setConnection(label, message = "") {
+      if (connection.textContent !== label) connection.textContent = label;
+      help.hidden = !message;
+      help.textContent = message;
+      if (label !== "Live") bubble.hidden = true;
+    }
+    function render(state) {
+      const artScale = 1.5;
+      if (state.sprite !== lastSprite) {
+        sprite.src = "data:image/png;base64," + state.sprite;
+        lastSprite = state.sprite;
+      }
+      sprite.style.width = state.width * artScale + "px";
+      sprite.style.height = state.height * artScale + "px";
+      sprite.style.setProperty("--lift", state.offsetY * artScale + "px");
+      sprite.style.imageRendering = state.pixelArt ? "pixelated" : "auto";
+      sprite.hidden = false;
+      bubble.dataset.tone = state.tone || "idle";
+      if (state.status) statusText.textContent = state.status;
+      progress.textContent = state.progress || "";
+      progress.hidden = !state.progress;
+      bubble.hidden = !state.status;
+      bubble.dataset.active = state.status ? "yes" : "no";
+    }
+    async function refresh() {
+      if (document.hidden || pending) return;
+      let delay = 110;
+      const controller = new AbortController();
+      pending = controller;
+      const deadline = setTimeout(() => controller.abort(), 2200);
+      try {
+        const headers = { Authorization: "Bearer " + token };
+        if (etag) headers["If-None-Match"] = etag;
+        const response = await fetch("/state", { headers, cache: "no-store", signal: controller.signal });
+        if (response.status === 401) {
+          delay = 0;
+          setConnection("Pairing required", "Open the full link from Shinx on your laptop.");
+          return;
+        }
+        if (response.status !== 304) {
+          if (!response.ok) throw Error("Desktop offline");
+          const data = await response.json();
+          render(data);
+          etag = response.headers.get("ETag") || "";
+        }
+        setConnection("Live");
+        bubble.hidden = bubble.dataset.active !== "yes";
+      } catch {
+        delay = 1200;
+        if (!document.hidden) setConnection("Reconnecting…", "Keep Shinx sharing on your laptop and both devices on the same Wi-Fi.");
+      } finally {
+        pending = null;
+        clearTimeout(deadline);
+        if (delay && !document.hidden) timer = setTimeout(refresh, delay);
+      }
+    }
+    if (/^[a-f0-9]{32}$/.test(token)) {
+      setConnection("Connecting…");
+      document.addEventListener("visibilitychange", () => {
+        clearTimeout(timer);
+        if (document.hidden) pending?.abort();
+        else refresh();
+      });
+      refresh();
+    } else {
+      setConnection("Pairing required", "Open the full link from Shinx on your laptop.");
+    }
+  </script>
+</body>
+</html>

@@ -31,7 +31,8 @@ $sources = Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter '*
     Select-Object -ExpandProperty FullName
 $options = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/warnaserror+', '/codepage:65001',
     "/out:$temporary", "/win32manifest:$manifest", "/win32icon:$icon", "/resource:$settings,ShinxWidget.Settings.xaml",
-    "/resource:$world,ShinxWidget.World.xaml")
+    "/resource:$world,ShinxWidget.World.xaml",
+    "/resource:$(Join-Path $PSScriptRoot 'phone/index.html'),ShinxWidget.Assets.Phone.html")
 $assets = @('AnimData.xml', 'Idle-Anim.png', 'Walk-Anim.png', 'Attack-Anim.png',
     'Sit-Anim.png', 'Sleep-Anim.png', 'Eat-Anim.png', 'Pose-Anim.png', 'Awake-Art.png', 'Rest-Art.png', 'Sleep-Art.png', 'Settings-Portrait.png',
     'Shinx.ico', 'shinx.wav') | ForEach-Object {

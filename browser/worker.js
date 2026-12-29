@@ -8,6 +8,8 @@ let revision = 0;
 let active;
 let activitySupported = false, pageStatusSupported = false;
 let replyRetry, retryDelay = 1000;
+let chatWindowAction = Promise.resolve();
+const shownChats = new Map();
 const chatGptPages = new Set();
 const webReplies = new Map();
 const recentReplies = new Map();
@@ -35,6 +37,7 @@ chrome.webRequest.onErrorOccurred.addListener(details => endChatRequest(details.
 chrome.webRequest.onBeforeRedirect.addListener(details => endChatRequest(details.requestId, "failed"), replyFilter);
 
 chrome.windows.onFocusChanged.addListener(refresh);
+chrome.windows.onRemoved.addListener(windowId => shownChats.delete(windowId));
 chrome.tabs.onActivated.addListener(refresh);
 chrome.tabs.onAttached.addListener(refresh);
 chrome.tabs.onDetached.addListener(refresh);
@@ -114,7 +117,9 @@ function openConnection() {
         catch { /* The tab may have closed during reconnection. */ }
       }
     } else if (request?.type === "open-chat" || request?.type === "open-approval") {
-      void openChat(request.id, request.type === "open-approval").catch(() => {});
+      chatWindowAction = chatWindowAction.then(() => {
+        if (connection === port) return openChat(request.id, request.type === "open-approval", request.toggle === true);
+      }).catch(() => {});
     } else {
       void closeActive(request).catch(() => {});
     }
@@ -243,17 +248,28 @@ function chatTarget(id, approvalOnly) {
   if (!approvalOnly && recent?.expiresAt > Date.now()) return recent;
 }
 
-async function openChat(id, approvalOnly) {
+async function openChat(id, approvalOnly, toggle) {
   const target = chatTarget(id, approvalOnly);
   if (!target) return;
   const tab = await chrome.tabs.get(target.page.sender.tab.id);
+  const window = await chrome.windows.get(tab.windowId);
   const live = chatTarget(id, approvalOnly);
   if (live?.page !== target.page || !sameChatPath(tab.url, live.reply.path)) return;
+  const shown = shownChats.get(window.id);
+  if (toggle && shown?.id === id && tab.active && window.state !== "minimized") {
+    await chrome.windows.update(window.id, { state: "minimized" });
+    shown.restoreState = window.state;
+    return;
+  }
+
   const updated = await chrome.tabs.update(tab.id, { active: true });
-  const window = await chrome.windows.get(updated.windowId);
+  const destination = updated.windowId === window.id ? window : await chrome.windows.get(updated.windowId);
   const focused = chatTarget(id, approvalOnly);
   if (focused?.page !== target.page || !sameChatPath(updated.url, focused.reply.path)) return;
-  await chrome.windows.update(window.id, window.state === "minimized" ? { state: "normal", focused: true } : { focused: true });
+  const restoreState = shownChats.get(destination.id)?.restoreState || "normal";
+  await chrome.windows.update(destination.id, destination.state === "minimized"
+    ? { state: restoreState, focused: true } : { focused: true });
+  shownChats.set(destination.id, { id });
 }
 
 async function readActive() {

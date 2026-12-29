@@ -26,6 +26,8 @@ namespace ShinxWidget
         private const uint WmGetTitleBarInfoEx = 0x033F;
         private const int MonitorDefaultToNearest = 2;
         private const int GwlExStyle = -20;
+        private const int SwMinimize = 6;
+        private const int SwRestore = 9;
         private const int WsExNoActivate = 0x08000000;
         private const int WsExToolWindow = 0x00000080;
         internal const int WmMouseActivate = 0x0021;
@@ -141,10 +143,11 @@ namespace ShinxWidget
             return title.ToString();
         }
 
-        internal static bool Activate(NativeWindow window)
+        internal static bool ToggleWindow(NativeWindow window, bool canMinimize)
         {
             if (!window.IsSame(Identify(window.Handle)) || !IsWindowVisible(window.Handle)) return false;
-            if (IsIconic(window.Handle)) ShowWindowAsync(window.Handle, 9);
+            if (IsIconic(window.Handle)) ShowWindowAsync(window.Handle, SwRestore);
+            else if (canMinimize) return ShowWindowAsync(window.Handle, SwMinimize);
             return SetForegroundWindow(window.Handle);
         }
 

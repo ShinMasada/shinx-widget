@@ -333,10 +333,11 @@ namespace ShinxWidget
 
         internal static IEnumerable<FileInfo> RecentActivityTranscripts()
         {
-            DateTime cutoff = DateTime.UtcNow.AddMinutes(-30);
-            return CodexRoots().Distinct(StringComparer.OrdinalIgnoreCase).SelectMany(root => DatedFolders(root, 7))
-                .Where(Directory.Exists).SelectMany(folder => new DirectoryInfo(folder).EnumerateFiles("rollout-*.jsonl"))
-                .Where(file => file.LastWriteTimeUtc > cutoff).OrderByDescending(file => file.LastWriteTimeUtc).Take(18);
+            DateTime cutoff = DateTime.UtcNow - CodexTranscriptActivity.IdleLimit;
+            return CodexRoots().Select(root => Path.Combine(root, "sessions")).Distinct(StringComparer.OrdinalIgnoreCase)
+                .Where(Directory.Exists)
+                .SelectMany(folder => new DirectoryInfo(folder).EnumerateFiles("rollout-*.jsonl", SearchOption.AllDirectories))
+                .Where(file => file.LastWriteTimeUtc > cutoff).OrderByDescending(file => file.LastWriteTimeUtc);
         }
 
         internal static string FindTranscript(string session, string transcript)

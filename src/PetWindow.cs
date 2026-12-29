@@ -199,6 +199,7 @@ namespace ShinxWidget
         internal double TapImpact { get { return tap.Impact; } }
         internal PetPose Pose { get { return pose; } }
         internal bool PixelArt { get; set; }
+        internal PhoneMirror PhoneMirror { get; set; }
         internal PetMode Mode
         {
             get { return mode; }
@@ -455,6 +456,8 @@ namespace ShinxWidget
             drawing.Update(frame, PixelArt, now - petSince, now - rippleSince,
                 now - celebrationSince, replyPhase, local, breath, mode == PetMode.Rest,
                 snack, now - berrySince, pose == PetPose.Play ? now - poseSince : -1);
+            if (PhoneMirror != null)
+                PhoneMirror.Publish(frame, PixelArt, drawing.SpriteLift, breath, pose, bubbles, showActivityProgress, now);
         }
 
         private bool TryModeShortcut(ModifierKeys modifiers, int clickCount)
@@ -571,15 +574,24 @@ namespace ShinxWidget
                 InvalidateVisual();
             }
 
+            internal double SpriteLift
+            {
+                get
+                {
+                    double bounce = celebrationAge < HopDuration ? Math.Abs(Math.Sin(2 * Math.PI * celebrationAge / HopDuration)) * 7 : 0;
+                    if (playAge >= 0) bounce += Math.Pow(Math.Max(0, Math.Sin(playAge * 5.7)), 2) * 8;
+                    if (replyPhase >= 0)
+                        bounce += ReplyHop(replyPhase, 0.10, 0.43, 12) + ReplyHop(replyPhase, 0.63, 0.45, 16) +
+                            ReplyHop(replyPhase, 1.20, 0.66, 22);
+                    return bounce;
+                }
+            }
+
             protected override void OnRender(DrawingContext context)
             {
                 if (frame == null) return;
                 double x = ActualWidth / 2, y = ActualHeight / 2;
-                double bounce = celebrationAge < HopDuration ? Math.Abs(Math.Sin(2 * Math.PI * celebrationAge / HopDuration)) * 7 : 0;
-                if (playAge >= 0) bounce += Math.Pow(Math.Max(0, Math.Sin(playAge * 5.7)), 2) * 8;
-                if (replyPhase >= 0)
-                    bounce += ReplyHop(replyPhase, 0.10, 0.43, 12) + ReplyHop(replyPhase, 0.63, 0.45, 16) +
-                        ReplyHop(replyPhase, 1.20, 0.66, 22);
+                double bounce = SpriteLift;
                 double width = frame.Width, height = frame.Height;
                 context.DrawImage(pixelArt ? frame.Original : frame.Smooth,
                     new Rect(x - width / 2, y - height / 2 + frame.OffsetY - bounce - breath, width, height + breath));

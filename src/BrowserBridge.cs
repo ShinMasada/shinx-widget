@@ -107,7 +107,7 @@ namespace ShinxWidget
             });
         }
 
-        internal bool OpenChatGpt(object connection, Guid reply)
+        internal bool ToggleChatGpt(object connection, Guid reply)
         {
             var stream = connection as NamedPipeServerStream;
             string browser;
@@ -122,6 +122,7 @@ namespace ShinxWidget
                 var message = new JavaScriptSerializer().Serialize(new
                 {
                     type = mode == ChatOpening.AnyReply ? "open-chat" : "open-approval",
+                    toggle = true,
                     id = reply.ToString("D")
                 });
                 try { WriteFrame(stream, Utf8.GetBytes(message)); }

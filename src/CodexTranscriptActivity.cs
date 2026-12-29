@@ -10,17 +10,12 @@ namespace ShinxWidget
 {
     internal sealed class CodexTranscriptActivity
     {
-        internal sealed class ActiveTurn
-        {
-            internal string Session, Id, Project, Transcript;
-            internal long StartedAt, WrittenAt;
+        internal static readonly TimeSpan IdleLimit = TimeSpan.FromHours(6);
 
-            internal ActiveTurn WithWriteTime(long writtenAt)
-            {
-                var updated = (ActiveTurn)MemberwiseClone();
-                updated.WrittenAt = writtenAt;
-                return updated;
-            }
+        internal sealed class TurnEvent
+        {
+            internal string Session, Id, Project, Transcript, Completion;
+            internal long StartedAt, WrittenAt;
         }
 
         private sealed class Rollout
@@ -28,15 +23,16 @@ namespace ShinxWidget
             internal bool ReadHeader;
             internal string Session, Project;
             internal long Length = -1;
+            internal long CheckedThrough;
             internal DateTime WriteTime;
-            internal ActiveTurn Active;
+            internal TurnEvent Latest;
         }
 
         private readonly Dictionary<string, Rollout> rollouts = new Dictionary<string, Rollout>(StringComparer.OrdinalIgnoreCase);
 
-        internal ActiveTurn[] ReadActiveTurns()
+        internal TurnEvent[] ReadTurns()
         {
-            var active = new List<ActiveTurn>();
+            var events = new List<TurnEvent>();
             try
             {
                 var files = CodexUsage.RecentActivityTranscripts().ToArray();
@@ -51,28 +47,29 @@ namespace ShinxWidget
                         rollouts.Add(file.FullName, rollout);
                     }
                     if (rollout.Length != file.Length || rollout.WriteTime != file.LastWriteTimeUtc) Refresh(file, rollout);
-                    if (rollout.Active != null) active.Add(rollout.Active);
+                    if (rollout.Latest != null) events.Add(rollout.Latest);
                 }
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             catch (ArgumentException) { }
-            return active.ToArray();
+            return events.ToArray();
         }
 
         private static void Refresh(FileInfo file, Rollout rollout)
         {
             try
             {
-                var json = new JavaScriptSerializer();
+                var json = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
                 using (var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
                     if (stream.Length < rollout.Length)
                     {
                         rollout.ReadHeader = false;
                         rollout.Session = null;
-                        rollout.Active = null;
+                        rollout.Latest = null;
                         rollout.Length = -1;
+                        rollout.CheckedThrough = 0;
                     }
                     if (!rollout.ReadHeader)
                     {
@@ -81,7 +78,7 @@ namespace ShinxWidget
                             var header = ReadRow(reader.ReadLine(), json, "session_meta");
                             if (header == null) return;
                             rollout.ReadHeader = true;
-                            if (CodexUpdate.Read(header, "source") == "vscode")
+                            if (IsVsCodeHeader(header))
                             {
                                 string session = CodexUpdate.Read(header, "id");
                                 if (!String.IsNullOrEmpty(session) && file.Name.EndsWith("-" + session + ".jsonl",
@@ -95,58 +92,122 @@ namespace ShinxWidget
                         }
                     }
                     if (rollout.Session != null)
-                    {
-                        ActiveTurn latest;
-                        if (ReadLatest(stream, json, file, rollout, 512 * 1024, out latest) ||
-                            (rollout.Length < 0 && stream.Length > 512 * 1024 &&
-                             ReadLatest(stream, json, file, rollout, 2 * 1024 * 1024, out latest)))
-                            rollout.Active = latest;
-                        else if (rollout.Active != null)
-                            rollout.Active = rollout.Active.WithWriteTime(new DateTimeOffset(file.LastWriteTimeUtc).ToUnixTimeMilliseconds());
-                    }
+                        rollout.Latest = ReadLatest(stream, json, rollout) ?? rollout.Latest;
                 }
                 rollout.Length = file.Length;
                 rollout.WriteTime = file.LastWriteTimeUtc;
+                if (rollout.Latest != null)
+                    rollout.Latest.WrittenAt = new DateTimeOffset(rollout.WriteTime).ToUnixTimeMilliseconds();
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
 
-        private static bool ReadLatest(FileStream stream, JavaScriptSerializer json, FileInfo file, Rollout rollout,
-            int limit, out ActiveTurn active)
+        internal static bool IsVsCodeSession(string path, string session)
         {
-            active = null;
-            long start = Math.Max(0, stream.Length - limit);
-            stream.Position = start;
-            var buffer = new byte[limit];
-            int count = 0, read;
-            while (count < buffer.Length && (read = stream.Read(buffer, count, buffer.Length - count)) > 0) count += read;
-            var lines = Encoding.UTF8.GetString(buffer, 0, count).Split('\n');
-            for (int i = lines.Length - 1; i >= (start == 0 ? 0 : 1); i--)
+            if (path == null || String.IsNullOrEmpty(session)) return false;
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var reader = new StreamReader(stream, Encoding.UTF8))
             {
-                string line = lines[i];
-                if (!line.Contains("\"event_msg\"") || (!line.Contains("\"task_started\"") &&
-                    !line.Contains("\"task_complete\"") && !line.Contains("\"turn_aborted\""))) continue;
-                string stamp;
-                var payload = ReadRow(line, json, "event_msg", out stamp);
-                string id = CodexUpdate.Read(payload, "turn_id"), root = CodexUpdate.Read(payload, "root_turn_id");
-                if (String.IsNullOrEmpty(id) || (root != null && root != id)) continue;
-                switch (CodexUpdate.Read(payload, "type"))
-                {
-                    case "task_complete":
-                    case "turn_aborted":
-                        return true;
-                    case "task_started":
-                        DateTimeOffset started;
-                        if (!DateTimeOffset.TryParse(stamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out started))
-                            continue;
-                        active = new ActiveTurn { Session = rollout.Session, Id = id, Project = rollout.Project,
-                            Transcript = file.FullName, StartedAt = started.ToUnixTimeMilliseconds(),
-                            WrittenAt = new DateTimeOffset(file.LastWriteTimeUtc).ToUnixTimeMilliseconds() };
-                        return true;
-                }
+                var header = ReadRow(reader.ReadLine(), new JavaScriptSerializer(), "session_meta");
+                return CodexUpdate.Read(header, "id") == session && IsVsCodeHeader(header);
             }
-            return false;
+        }
+
+        private static bool IsVsCodeHeader(Dictionary<string, object> header)
+        {
+            object source;
+            header.TryGetValue("source", out source);
+            return Equals(source, "vscode") || ((source == null || source is string) &&
+                CodexUpdate.Read(header, "originator") == "codex_vscode");
+        }
+
+        private static TurnEvent ReadLatest(FileStream stream, JavaScriptSerializer json, Rollout rollout)
+        {
+            // Scan backward to the newest lifecycle event. A tool result can be larger than any fixed tail.
+            var block = new byte[64 * 1024];
+            long lower = rollout.CheckedThrough, lineEnd = stream.Length;
+            long checkedThrough = lower;
+            for (long end = lineEnd; end > lower;)
+            {
+                long start = Math.Max(lower, end - block.Length);
+                int count = ReadAt(stream, start, block, (int)(end - start));
+                if (count != end - start) return null;
+                for (int i = count - 1; i >= 0; i--)
+                {
+                    if (block[i] != (byte)'\n') continue;
+                    long lineStart = start + i + 1;
+                    if (checkedThrough == lower) checkedThrough = lineStart;
+                    var entry = ReadLifecycle(stream, json, rollout, block, start, count, lineStart, lineEnd);
+                    if (entry != null)
+                    {
+                        rollout.CheckedThrough = checkedThrough;
+                        return entry;
+                    }
+                    lineEnd = lineStart - 1;
+                }
+                if (start == lower)
+                {
+                    var entry = ReadLifecycle(stream, json, rollout, block, start, count, lower, lineEnd);
+                    rollout.CheckedThrough = checkedThrough;
+                    return entry;
+                }
+                end = start;
+            }
+            return null;
+        }
+
+        private static TurnEvent ReadLifecycle(FileStream stream, JavaScriptSerializer json, Rollout rollout,
+            byte[] block, long blockStart, int blockCount, long start, long end)
+        {
+            long length = end - start;
+            if (length <= 0 || length > json.MaxJsonLength) return null;
+            int offset = (int)(start - blockStart), prefixLength = (int)Math.Min(length, 1024);
+            string prefix = offset + prefixLength <= blockCount
+                ? Encoding.UTF8.GetString(block, offset, prefixLength) : ReadTextAt(stream, start, prefixLength);
+            if (!prefix.Contains("\"event_msg\"") || (!prefix.Contains("\"task_started\"") &&
+                !prefix.Contains("\"task_complete\"") && !prefix.Contains("\"turn_aborted\""))) return null;
+            string line = length <= prefixLength ? prefix : (offset + length <= blockCount
+                ? Encoding.UTF8.GetString(block, offset, (int)length) : ReadTextAt(stream, start, (int)length));
+            string stamp;
+            var payload = ReadRow(line, json, "event_msg", out stamp);
+            string id = CodexUpdate.Read(payload, "turn_id"), root = CodexUpdate.Read(payload, "root_turn_id");
+            if (String.IsNullOrEmpty(id) || (root != null && root != id)) return null;
+            var entry = new TurnEvent { Session = rollout.Session, Id = id, Project = rollout.Project,
+                Transcript = stream.Name };
+            switch (CodexUpdate.Read(payload, "type"))
+            {
+                case "task_complete":
+                    entry.Completion = String.IsNullOrWhiteSpace(CodexUpdate.Read(payload, "last_agent_message")) ? "ended" : "ready";
+                    break;
+                case "turn_aborted":
+                    entry.Completion = "interrupted";
+                    break;
+                case "task_started":
+                    DateTimeOffset started;
+                    if (!DateTimeOffset.TryParse(stamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out started))
+                        return null;
+                    entry.StartedAt = started.ToUnixTimeMilliseconds();
+                    break;
+                default:
+                    return null;
+            }
+            return entry;
+        }
+
+        private static int ReadAt(FileStream stream, long offset, byte[] buffer, int size)
+        {
+            stream.Position = offset;
+            int count = 0, read;
+            while (count < size && (read = stream.Read(buffer, count, size - count)) > 0) count += read;
+            return count;
+        }
+
+        private static string ReadTextAt(FileStream stream, long offset, int size)
+        {
+            var buffer = new byte[size];
+            int count = ReadAt(stream, offset, buffer, size);
+            return count == size ? Encoding.UTF8.GetString(buffer, 0, count) : "";
         }
 
         private static Dictionary<string, object> ReadRow(string line, JavaScriptSerializer json, string type)

@@ -26,6 +26,17 @@ Start-Process .\bin\ShinxWidget.exe
 
 The executable includes the sprites and sound. If an older widget is already running, exit it from its tray menu and relaunch after rebuilding.
 
+## Mirror Shinx on your iPhone
+
+1. Build and launch the updated Windows app. Connect the iPhone and the laptop to the same private Wi-Fi.
+2. Right-click Shinx or its tray icon and select **Mirror Shinx on iPhone**. If Windows asks for network access, allow it for private networks.
+3. Use **Copy link** and open that full link in Safari on your iPhone. In Safari, choose **Share → Add to Home Screen** to keep a shortcut.
+4. Leave Shinx running on the laptop. To end sharing, open the mirror dialog again and select **Stop sharing**.
+
+The page shows Shinx’s animation and the current Codex status while it’s open. It shares the sprite, status label and optional elapsed time or step count over the local network. Use the HTTP link on a trusted private network and keep the pairing link private. Sharing starts off each time Shinx launches. The Home Screen shortcut can reconnect after you enable sharing again if the laptop has the same network address.
+
+If Safari cannot connect, try the next address in the mirror dialog, make sure the iPhone is on the same network, and check that Windows Firewall allows Shinx on private networks. Guest Wi-Fi can block connections between devices.
+
 ## Open Settings
 
 Triple-click Shinx to open Settings.
@@ -67,11 +78,13 @@ Each random arrival has a **1 in 150** chance to be shiny by default, including 
 
 1. Open **Settings → AI activity** and choose **Install Codex hooks**. This adds Shinx’s handlers to your Codex `hooks.json` and preserves other handlers.
 2. Reload the VS Code window. In Codex, open **Codex Settings → Hooks** and review and trust the Shinx hooks. If the hook review is unavailable there, use `/hooks` in the local Codex CLI for the same account and reload VS Code again.
-3. Start a local Codex chat. Shinx gives each active chat its own bubble and timer, even across VS Code windows. It can recover an active VS Code chat from the local turn log if its prompt-start hook arrives late or was missed. **Reply ready!** stays visible for about ten seconds, and **Celebrate when a reply is ready** controls the hops and sparkles.
+3. Start a local Codex chat. Shinx gives each active chat its own bubble and timer, even across VS Code windows. If Shinx opens mid-reply or misses the prompt-start hook, it can recover the chat and its original elapsed time from the local session log. **Reply ready!** stays visible for about ten seconds, and **Celebrate when a reply is ready** controls the hops and sparkles.
 
 **Preview** runs the animation with sample events. **Remove Shinx hooks** removes Shinx’s handlers. The widget receives activity labels, turn identifiers, and the active session’s local file path through a local pipe. Prompts, edits, and command text stay out of the widget’s activity feed. Run **Install Codex hooks** again if you move the executable. [Codex hooks documentation](https://learn.chatgpt.com/docs/hooks)
 
 **Show elapsed time and completed plan steps** adds a timer to the active turn. When Codex publishes a supported plan update, the widget also shows completed versus total steps. Plan counts can change as Codex revises the plan. [Codex plan events](https://learn.chatgpt.com/docs/app-server#turn-events)
+
+**Auto-approve Codex requests in VS Code** is off by default. Turn it on under **Settings → AI activity** to approve new permission requests handled by the trusted Shinx hook in local VS Code sessions. The setting stays on until you turn it off. Requests already on screen still need a response. [Codex permission hooks](https://developers.openai.com/codex/hooks#permissionrequest)
 
 While a local turn is active, **Show weekly Codex usage while working** adds the remaining percentage to the newest active Codex bubble. Shinx uses weekly figures from the activity hook, local Codex logs, or a separate Codex app-server process when its login is available. The **AI activity** settings show the source or why a weekly figure could not be read. A snapshot at least five minutes old is marked **last seen** and can be shown for up to 24 hours when Codex supplied an upcoming reset time. Expired snapshots are discarded. [Codex rate limits](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt)
 
@@ -87,7 +100,7 @@ The browser extension also detects when a ChatGPT.com reply request starts and e
 
 You can open or restart Shinx while a reply is running. The extension reconnects automatically and carries over its original timer. If the extension itself first sees the reply mid-stream, the bubble shows time since detection.
 
-Click an activity bubble to bring its VS Code window or ChatGPT.com tab forward. The shortcut works while a chat is active and while its completion bubble is visible. Red bubbles show that a chat is waiting for approval. Reload the browser extension and refresh your ChatGPT.com tabs after updating to enable the shortcut on the web.
+Click an activity bubble to bring its VS Code window or ChatGPT.com tab forward. Click it again to minimize that window, and click once more to restore it. This works for red approval bubbles and while the completion bubble is visible. Reload the browser extension and refresh your ChatGPT.com tabs after updating to enable the toggle on the web.
 
 ## Close browser tabs
 

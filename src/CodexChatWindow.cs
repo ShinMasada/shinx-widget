@@ -15,16 +15,24 @@ namespace ShinxWidget
                 ? foreground : default(NativeWindow);
         }
 
-        internal static bool Open(NativeWindow captured, string project)
+        internal static bool Toggle(NativeWindow captured, string project, ref NativeWindow shown)
+        {
+            var window = Locate(captured, project);
+            if (!WindowsApi.ToggleWindow(window, shown.IsSame(window))) return false;
+            shown = window;
+            return true;
+        }
+
+        private static NativeWindow Locate(NativeWindow captured, string project)
         {
             if (captured.IsSame(WindowsApi.Identify(captured.Handle)) && MatchesProject(WindowsApi.WindowTitle(captured), project))
-                return WindowsApi.Activate(captured);
+                return captured;
 
             var editors = WindowsApi.TopLevelWindows()
                 .Where(window => IsEditor(WindowsApi.ProcessName(window.ProcessId))).ToArray();
             var matching = editors.Where(window => MatchesProject(WindowsApi.WindowTitle(window), project)).Take(2).ToArray();
-            if (matching.Length == 1) return WindowsApi.Activate(matching[0]);
-            return matching.Length == 0 && editors.Length == 1 && WindowsApi.Activate(editors[0]);
+            if (matching.Length == 1) return matching[0];
+            return matching.Length == 0 && editors.Length == 1 ? editors[0] : default(NativeWindow);
         }
 
         private static bool IsEditor(string name)

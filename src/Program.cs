@@ -81,6 +81,7 @@ namespace ShinxWidget
         private Button settingsFocus;
         private TextBlock settingsState;
         private string browserSetup;
+        private PhoneMirror phoneMirror;
 
         internal Widget()
         {
@@ -107,6 +108,7 @@ namespace ShinxWidget
             menu.Items.Add("Try a test window", null, delegate { OpenDemo(); });
             menu.Items.Add("Practice chase", null, delegate { OpenDemo(true); });
             menu.Items.Add("Bring Shinx back", null, delegate { BringBack(); });
+            menu.Items.Add("Mirror Shinx on iPhone…", null, delegate { ShowPhoneMirror(); });
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("Exit Shinx Widget", null, delegate { Application.Current.Shutdown(); });
             tray.ContextMenuStrip = menu;
@@ -122,6 +124,7 @@ namespace ShinxWidget
             petMenu.Items.Add(petStroll);
             petMenu.Items.Add(MenuAction("Try a test window", OpenDemo));
             petMenu.Items.Add(MenuAction("Practice chase", () => OpenDemo(true)));
+            petMenu.Items.Add(MenuAction("Mirror Shinx on iPhone…", ShowPhoneMirror));
             petMenu.Items.Add(new Separator());
             petMenu.Items.Add(MenuAction("Exit Shinx Widget", () => Application.Current.Shutdown()));
             petMenu.Opened += delegate { focus.Interrupt(); };
@@ -131,6 +134,69 @@ namespace ShinxWidget
             pet.Show();
             pet.Settle();
             focus.KeepInSelectedArea();
+        }
+
+        private void ShowPhoneMirror()
+        {
+            if (phoneMirror == null)
+            {
+                try
+                {
+                    phoneMirror = PhoneMirror.Start();
+                    pet.PhoneMirror = phoneMirror;
+                }
+                catch (Exception error)
+                {
+                    MessageBox.Show("Shinx could not start the iPhone mirror.\n\n" + error.Message, "Shinx on iPhone",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+            }
+
+            var panel = new StackPanel { Margin = new Thickness(18) };
+            panel.Children.Add(new TextBlock
+            {
+                Text = "Open the full link in Safari on your iPhone. Keep both devices on the same private Wi-Fi.",
+                TextWrapping = TextWrapping.Wrap
+            });
+            var links = new ComboBox { ItemsSource = phoneMirror.Links, SelectedIndex = 0, IsEditable = true, IsReadOnly = true, Margin = new Thickness(0, 12, 0, 12) };
+            panel.Children.Add(links);
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+            panel.Children.Add(buttons);
+            var copy = new Button { Content = "Copy link", Padding = new Thickness(12, 4, 12, 4) };
+            var stop = new Button { Content = "Stop sharing", Padding = new Thickness(12, 4, 12, 4), Margin = new Thickness(8, 0, 0, 0) };
+            buttons.Children.Add(copy);
+            buttons.Children.Add(stop);
+
+            var dialog = new Window
+            {
+                Title = "Shinx on iPhone", Content = panel, Width = 540, SizeToContent = SizeToContent.Height,
+                WindowStartupLocation = WindowStartupLocation.CenterScreen, ResizeMode = ResizeMode.NoResize
+            };
+            copy.Click += delegate
+            {
+                try
+                {
+                    Clipboard.SetText((string)links.SelectedItem);
+                    copy.Content = "Copied";
+                }
+                catch (System.Runtime.InteropServices.ExternalException)
+                {
+                    links.Focus();
+                    copy.Content = "Select and copy the link";
+                }
+            };
+            links.SelectionChanged += delegate { copy.Content = "Copy link"; };
+            stop.Click += delegate { StopPhoneMirror(); dialog.Close(); };
+            dialog.ShowDialog();
+        }
+
+        private void StopPhoneMirror()
+        {
+            pet.PhoneMirror = null;
+            if (phoneMirror == null) return;
+            phoneMirror.Dispose();
+            phoneMirror = null;
         }
 
         private static MenuItem MenuAction(string title, Action action)
@@ -461,12 +527,14 @@ namespace ShinxWidget
             var celebrate = Setting<CheckBox>("Celebrate");
             var weekly = Setting<CheckBox>("WeeklyUsage");
             var progress = Setting<CheckBox>("CodexProgress");
+            var autoApprove = Setting<CheckBox>("CodexAutoApprove");
             var feedback = Setting<TextBlock>("CodexFeedback");
             show.IsChecked = focus.Settings.ShowCodex;
             chatGpt.IsChecked = focus.Settings.ShowChatGpt;
             celebrate.IsChecked = focus.Settings.Celebrate;
             weekly.IsChecked = focus.Settings.WeeklyUsage;
             progress.IsChecked = focus.Settings.CodexProgress;
+            autoApprove.IsChecked = focus.Settings.CodexAutoApprove;
             RoutedEventHandler change = delegate
             {
                 var preferences = focus.Settings.Copy();
@@ -483,6 +551,15 @@ namespace ShinxWidget
             celebrate.Click += change;
             weekly.Click += change;
             progress.Click += change;
+            autoApprove.Click += delegate
+            {
+                var preferences = focus.Settings.Copy();
+                preferences.CodexAutoApprove = autoApprove.IsChecked == true;
+                if (!SaveSettings(preferences, feedback, focus.UpdatePetSettings))
+                    autoApprove.IsChecked = focus.Settings.CodexAutoApprove;
+                else if (preferences.CodexAutoApprove && !CodexHooks.IsInstalled())
+                    feedback.Text = "Install and trust the Codex hooks to start auto-approving new requests.";
+            };
             Setting<Button>("PreviewCodex").Click += delegate { focus.PreviewCodex(); };
             Setting<Button>("ConnectCodex").Click += delegate { ConfigureCodex(true, feedback); };
             Setting<Button>("ConnectChatGpt").Click += delegate { RegisterBrowser(); };
@@ -579,6 +656,7 @@ namespace ShinxWidget
 
         public void Dispose()
         {
+            StopPhoneMirror();
             tray.Visible = false;
             tray.ContextMenuStrip.Dispose();
             tray.Dispose();

@@ -111,14 +111,14 @@ namespace ShinxWidget
             return false;
         }
 
-        internal bool OpenChat(string key, BrowserBridge bridge)
+        internal bool ToggleChat(string key, BrowserBridge bridge)
         {
             Guid id;
             Reply reply;
             if (!Guid.TryParseExact(key, "D", out id)) return false;
-            if (replies.TryGetValue(id, out reply)) return reply.CanOpenChat && bridge.OpenChatGpt(reply.Connection, id);
+            if (replies.TryGetValue(id, out reply)) return reply.CanOpenChat && bridge.ToggleChatGpt(reply.Connection, id);
             var notice = notices.FirstOrDefault(item => item.Bubble.Key == key);
-            return notice != null && notice.Bubble.CanOpenChat && bridge.OpenChatGpt(notice.Connection, id);
+            return notice != null && notice.Bubble.CanOpenChat && bridge.ToggleChatGpt(notice.Connection, id);
         }
 
         internal void Expire(double now)
